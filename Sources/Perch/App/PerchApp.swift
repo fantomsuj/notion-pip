@@ -86,7 +86,6 @@ private final class AppComposition {
     private let updaterController: AppUpdaterController
     private let panelSizeController: PanelSizeController
     private let panelPositionController: PanelPositionController
-    private let launchAtLoginService: LaunchAtLoginService
     private let agentStreamingService: AgentStreamingService
     private let agentStreamNotificationDelegate: AgentStreamNotificationDelegate
     private let saveActivePageRestoration: @MainActor () async -> Void
@@ -153,7 +152,6 @@ private final class AppComposition {
 
         let panelSizeController = PanelSizeController()
         let panelPositionController = PanelPositionController()
-        let launchAtLoginService = LaunchAtLoginService()
         let updaterController = AppUpdaterController()
         let commandModel = AppCommandModel(
             newNotionPage: { actionRelay.openNewNotionPage() },
@@ -226,7 +224,6 @@ private final class AppComposition {
                 _ = try? await pageRepository.saveRestoration(restoration)
             }
         }
-        Self.retainWorkingSetSnapshots(in: webSession, from: pageRepository)
         recentPageSelectionRelay.handler = { [weak runtime] selection in
             runtime?.activateRecentPage(selection)
         }
@@ -236,10 +233,13 @@ private final class AppComposition {
         notionPageDropComposition.bind(to: runtime)
 
         let settingsWindowPresenter = SettingsWindowPresenter { closeHandler in
+            // Reading the login item's status is a blocking call to a system
+            // service, so it waits until Settings is opened instead of running
+            // on every launch.
             AppWindowFactory.makeSettings(
                 runtime: runtime,
                 panelSizeController: panelSizeController,
-                launchAtLoginService: launchAtLoginService,
+                launchAtLoginService: LaunchAtLoginService(),
                 agentStreamingService: agentStreamingService,
                 closeRequestHandler: closeHandler
             )
@@ -334,7 +334,6 @@ private final class AppComposition {
         self.updaterController = updaterController
         self.panelSizeController = panelSizeController
         self.panelPositionController = panelPositionController
-        self.launchAtLoginService = launchAtLoginService
         self.agentStreamingService = agentStreamingService
         self.agentStreamNotificationDelegate = agentStreamNotificationDelegate
         // Page switches save the outgoing page's scroll position; quitting has to save the

@@ -378,6 +378,56 @@ final class PiPPanelGeometryTests: XCTestCase {
         XCTAssertEqual(firstCompletionCount, 1)
     }
 
+    func testStashDismissalHoldsContentSizeWhileThePanelFrameShrinks() throws {
+        try XCTSkipIf(
+            NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+            "Reduce Motion skips the stash animation"
+        )
+        let panel = makeContainerPanel()
+        defer { panel.orderOut(nil) }
+        let container = try XCTUnwrap(panel.contentView as? PanelContentContainerView)
+        let originalFrame = panel.frame
+        let originalContentSize = container.content.frame.size
+        var completionCount = 0
+
+        panel.dismissForStash(
+            toward: PanelStashPlacement(
+                side: .right,
+                frame: CGRect(x: 964, y: 392, width: 36, height: 96)
+            ),
+            restoring: originalFrame
+        ) {
+            completionCount += 1
+        }
+        // Stand in for one frame of the animation.
+        panel.setFrame(originalFrame.insetBy(dx: 30, dy: 20), display: false)
+
+        XCTAssertTrue(panel.isContentFrozen)
+        XCTAssertEqual(container.content.frame.size, originalContentSize)
+        XCTAssertLessThan(container.bounds.width, originalContentSize.width)
+
+        panel.cancelPendingStashDismissal()
+
+        XCTAssertFalse(panel.isContentFrozen)
+        XCTAssertEqual(panel.frame, originalFrame)
+        XCTAssertEqual(container.content.frame, container.bounds)
+        XCTAssertEqual(container.content.frame.size, originalContentSize)
+        XCTAssertEqual(completionCount, 0)
+    }
+
+    private func makeContainerPanel() -> KeyCapablePiPPanel {
+        let panel = KeyCapablePiPPanel(
+            contentRect: CGRect(x: 100, y: 100, width: 400, height: 500),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        panel.contentView = PanelContentContainerView(
+            content: NSView(frame: CGRect(x: 0, y: 0, width: 400, height: 500))
+        )
+        return panel
+    }
+
     func testStashAnimationCompressesTowardChosenHandle() {
         let frame = CGRect(x: 120, y: 80, width: 480, height: 720)
         let leftPlacement = PanelStashPlacement(

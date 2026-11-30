@@ -46,6 +46,32 @@ final class TopEdgeTrackpadMoveControllerTests: XCTestCase {
         )
     }
 
+    func testExpandedStateIsOnlyNeededAtGestureStartOrDuringAMove() {
+        let controller = TopEdgeTrackpadMoveController()
+        XCTAssertTrue(controller.needsExpandedState(phase: .began, momentumPhase: .none))
+        // Ordinary page scrolling: no move is under way.
+        for phase in [
+            TopEdgeTrackpadMovePhase.none, .changed, .stationary, .ended, .cancelled,
+        ] {
+            XCTAssertFalse(
+                controller.needsExpandedState(phase: phase, momentumPhase: .none),
+                "\(phase)"
+            )
+        }
+        XCTAssertFalse(controller.needsExpandedState(phase: .began, momentumPhase: .changed))
+
+        _ = controller.handle(
+            input(
+                phase: .began,
+                location: CGPoint(x: 240, y: 712),
+                translation: CGSize(width: 12, height: -9)
+            )
+        )
+        XCTAssertTrue(controller.isActive)
+        XCTAssertTrue(controller.needsExpandedState(phase: .changed, momentumPhase: .none))
+        XCTAssertFalse(controller.needsExpandedState(phase: .changed, momentumPhase: .changed))
+    }
+
     func testChangedEventsMoveWithoutAVisibleFrame() {
         let controller = TopEdgeTrackpadMoveController()
         _ = controller.handle(

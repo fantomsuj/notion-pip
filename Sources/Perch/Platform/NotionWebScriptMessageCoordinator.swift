@@ -475,6 +475,7 @@ final class NotionWebScriptMessageCoordinator {
           window.__perchChromeActivityInstalled = true;
 
           var isTyping = false;
+          var lastTypingPostAt = 0;
 
           const editableElement = (node) => {
             const element = node instanceof Element ? node : node?.parentElement;
@@ -496,8 +497,14 @@ final class NotionWebScriptMessageCoordinator {
             window.webkit?.messageHandlers?.perchChromeActivity?.postMessage(activity);
           };
 
+          // Perch can clear its typing flag without telling this script, so the
+          // message is repeated while typing goes on, but once a second rather than
+          // once per keystroke.
           const publishTypingStarted = () => {
+            const now = performance.now();
+            if (isTyping && now - lastTypingPostAt < 1000) return;
             isTyping = true;
+            lastTypingPostAt = now;
             postActivity('typingStarted');
           };
 

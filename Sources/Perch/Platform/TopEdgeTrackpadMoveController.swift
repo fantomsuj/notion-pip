@@ -67,6 +67,18 @@ final class TopEdgeTrackpadMoveController {
         momentumPhase == .none && phase == .began
     }
 
+    /// Whether `handle(_:)` reads `isExpanded` for an event with these phases.
+    /// It only matters when a gesture begins or while a move is under way, so
+    /// ordinary scrolling of the page can skip working out the window's zoom
+    /// state on every event.
+    func needsExpandedState(
+        phase: TopEdgeTrackpadMovePhase,
+        momentumPhase: TopEdgeTrackpadMovePhase
+    ) -> Bool {
+        guard momentumPhase == .none else { return false }
+        return phase == .began || (phase == .changed && isActive)
+    }
+
     func reset() {
         activeVisibleFrame = nil
         suppressesMomentum = false
