@@ -7,6 +7,10 @@
 0.1.4 was never published as a release, so this is the first download and
 update that carries the 0.1.4 changes below as well.
 
+### Security
+
+- Updated Sparkle, the auto-updater, from 2.9.6 to 2.10.1.
+
 ### Added
 
 - Developer builds (any debug build) make the Notion web view inspectable from
