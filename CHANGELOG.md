@@ -21,6 +21,17 @@
   store per keystroke. A rename now only updates the title, and saves it once
   typing stops.
 
+- Stashing and showing the panel is smoother. The animation used to resize the
+  Notion page on every frame, so Notion re-laid out the whole page 15 to 30
+  times in a quarter of a second. The page now keeps its size while the panel
+  moves, and is resized once.
+- Typing sends Perch one "typing started" message per burst of typing instead
+  of one per key press.
+- Launch no longer waits on the system's login item service or reads the page
+  store an extra time; the login item status is read when Settings opens.
+- Scrolling a page no longer works out the panel's zoom state on every scroll
+  event.
+
 ### CI
 
 - `script/test.sh` runs the same test sequence as CI (all shell script tests,

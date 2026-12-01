@@ -526,7 +526,8 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
         )
         // The retained panel owns its geometry while SwiftUI swaps the WebView in and out.
         contentView.sizingOptions = []
-        panel.contentView = contentView
+        // The container holds the content at one size during stash animations.
+        panel.contentView = PanelContentContainerView(content: contentView)
     }
 
     init(
@@ -1857,7 +1858,10 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
             locationInContent: contentView.convert(event.locationInWindow, from: nil),
             contentBounds: contentView.bounds,
             isContentFlipped: contentView.isFlipped,
-            isExpanded: isExpanded,
+            isExpanded: topEdgeTrackpadMoveController.needsExpandedState(
+                phase: phase,
+                momentumPhase: momentumPhase
+            ) && isExpanded,
             visibleFrame: visibleFrame,
             translation: CGSize(
                 width: event.scrollingDeltaX,
@@ -2019,11 +2023,14 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             pendingStashOriginalFrame = nil
             setFrame(restoredFrame, display: false)
+            unfreezeContent()
             present()
             completion()
             return
         }
 
+        // Lay the page out once at its final size instead of on every frame.
+        freezeContent(forFrame: restoredFrame)
         setFrame(transitionFrame, display: false)
         alphaValue = 0
         present()
@@ -2041,6 +2048,7 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
                 }
                 pendingStashOriginalFrame = nil
                 setFrame(restoredFrame, display: false)
+                unfreezeContent()
                 alphaValue = 1
                 completion()
             }
@@ -2124,12 +2132,32 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
         cancelFrameAnimation()
         cancelSpaceTransition()
         guard let pendingStashOriginalFrame else {
+            unfreezeContent()
             alphaValue = 1
             return
         }
         self.pendingStashOriginalFrame = nil
         setFrame(pendingStashOriginalFrame, display: false)
+        unfreezeContent()
         alphaValue = 1
+    }
+
+    private var contentContainer: PanelContentContainerView? {
+        contentView as? PanelContentContainerView
+    }
+
+    /// True while a stash animation holds the content at a fixed size.
+    var isContentFrozen: Bool {
+        contentContainer?.isContentFrozen ?? false
+    }
+
+    /// Holds the content at the size it has when the panel's frame is `frame`.
+    private func freezeContent(forFrame frame: CGRect) {
+        contentContainer?.freezeContent(at: contentRect(forFrameRect: frame).size)
+    }
+
+    private func unfreezeContent() {
+        contentContainer?.unfreezeContent()
     }
 
     override func setFrame(_ frame: CGRect, display: Bool, animate: Bool) {
@@ -2216,10 +2244,16 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
             pendingStashOriginalFrame = nil
             orderOut()
             setFrame(restoreFrame, display: false)
+            unfreezeContent()
             completion()
             return
         }
 
+        // The page is about to be hidden, so don't lay it out for the shrinking frames.
+        // An interrupted restore already holds it at its full size; keep that.
+        if !isContentFrozen {
+            freezeContent(forFrame: frame)
+        }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = PanelStashTransition.duration
             context.timingFunction = PanelStashTransition.timingFunction()
@@ -2237,6 +2271,7 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
                 self.pendingStashOriginalFrame = nil
                 self.orderOut(nil)
                 self.setFrame(restoreFrame, display: false)
+                self.unfreezeContent()
                 self.alphaValue = 1
                 completion()
             }
