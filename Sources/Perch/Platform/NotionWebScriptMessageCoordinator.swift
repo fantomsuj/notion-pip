@@ -542,21 +542,29 @@ final class NotionWebScriptMessageCoordinator {
           window.__perchScrollInstalled = true;
           \#(NotionScrollBridge.scrollerHelpers)
           let timer = null;
+          let pageTarget = null;
 
           const publish = () => {
+            if (timer !== null) window.clearTimeout(timer);
             timer = null;
+            pageTarget = null;
             window.webkit?.messageHandlers?.perchScroll?.postMessage(perchScrollSnapshot());
           };
 
           // Scroll events from an element don't bubble, so listen in the capture phase.
           // Only the page scroller (or the document itself) counts, not tables or sidebars.
           document.addEventListener('scroll', (event) => {
-            const scroller = perchNotionScroller();
-            const isPageScroll = event.target === scroller
-              || (event.target === document
-                && (scroller === document.scrollingElement
-                  || scroller === document.documentElement));
-            if (!isPageScroll) return;
+            // Revalidate on a new target or burst. The snapshot itself always
+            // resolves the current scroller because Notion can replace the page.
+            if (event.target !== pageTarget) {
+              const scroller = perchNotionScroller();
+              const isPageScroll = event.target === scroller
+                || (event.target === document
+                  && (scroller === document.scrollingElement
+                    || scroller === document.documentElement));
+              if (!isPageScroll) return;
+              pageTarget = event.target;
+            }
             if (timer !== null) window.clearTimeout(timer);
             timer = window.setTimeout(publish, 120);
           }, { capture: true, passive: true });

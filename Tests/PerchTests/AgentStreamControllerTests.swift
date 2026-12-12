@@ -272,6 +272,29 @@ final class AgentStreamControllerTests: XCTestCase {
         XCTAssertEqual(controller.snapshot?.phase, .inserting)
     }
 
+    func testEachAcceptedChunkSchedulesOneExpiryAndRetriesScheduleNone() throws {
+        var schedules = 0
+        let controller = AgentStreamController(
+            target: AgentStreamTargetSpy(),
+            notifier: AgentStreamNotifierSpy(),
+            receiptScheduler: { _, _ in
+                schedules += 1
+                return {}
+            }
+        )
+        let id = try controller.create(
+            AgentStreamCreateRequest(client: "a", idempotencyKey: "1")
+        ).snapshot.id
+        XCTAssertEqual(schedules, 1)
+        let chunk = AgentStreamChunk(sequence: 0, text: "**Hello**")
+        _ = try controller.append(streamID: id, chunk: chunk)
+        _ = try controller.append(streamID: id, chunk: chunk)
+        XCTAssertEqual(schedules, 2)
+        _ = try controller.complete(streamID: id)
+        XCTAssertEqual(schedules, 3)
+        XCTAssertEqual(controller.snapshot?.assembledText, chunk.text)
+    }
+
     func testScheduledExpiryExpiresReadyStreamWithoutFurtherAPITraffic() throws {
         final class ClockBox: @unchecked Sendable {
             var now = Date(timeIntervalSince1970: 1_000)

@@ -21,6 +21,7 @@ struct AgentStreamOverlayView: View {
                     showsStop: true,
                     showsDismiss: false,
                     hint: nil,
+                    isReceiving: true,
                     compactAllowed: false
                 )
             case let .ready(label, text, contentType):
@@ -112,6 +113,7 @@ struct AgentStreamOverlayView: View {
         showsDismiss: Bool,
         hint: String?,
         showsOutput: Bool = true,
+        isReceiving: Bool = false,
         compactAllowed: Bool
     ) -> some View {
         let showsCompact = compactAllowed && !isExpanded
@@ -178,7 +180,7 @@ struct AgentStreamOverlayView: View {
                 }
 
                 if showsOutput {
-                    AgentStreamMarkdownOutput(text: text, contentType: contentType)
+                    AgentStreamMarkdownOutput(text: text, contentType: contentType, isReceiving: isReceiving)
                         .frame(maxHeight: 220, alignment: .topLeading)
                         .accessibilityLabel(AgentStreamAccessibilityLabels.output)
                 }
@@ -229,10 +231,12 @@ struct AgentStreamOverlayView: View {
 struct AgentStreamMarkdownOutput: View {
     let text: String
     let contentType: AgentStreamContentType
+    var isReceiving = false
 
     var body: some View {
         ScrollView {
-            Text(markdownText)
+            // Avoid reparsing an ever-growing, incomplete Markdown document.
+            (isReceiving ? Text(verbatim: text) : Text(markdownText))
                 .font(.body)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)

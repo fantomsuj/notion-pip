@@ -159,7 +159,7 @@ struct PiPChromeView: View {
     static let topControlsHoverOutset: CGFloat = 12
 
     @ObservedObject var webSession: NotionWebSession
-    @ObservedObject private var agentStreamController: AgentStreamController
+    private let agentStreamController: AgentStreamController
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilitySwitchControlEnabled) private var switchControlEnabled
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled

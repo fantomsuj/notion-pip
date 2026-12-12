@@ -204,7 +204,7 @@ final class PinCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinator.currentPage, page)
     }
 
-    func testStashHandleRestoresSamePanelWithoutReloading() throws {
+    func testStashHandleRestoresImmediatelyWithoutReloading() throws {
         let panel = FakePanelWindow(frame: CGRect(x: 80, y: 220, width: 400, height: 360))
         let handle = FakeStashHandle()
         let loader = FakePageLoader()
@@ -225,8 +225,8 @@ final class PinCoordinatorTests: XCTestCase {
 
         handle.restore()
 
-        XCTAssertEqual(panel.restoreTransitionPlacements, handle.placements)
-        XCTAssertEqual(handle.dismissForRestoreCount, 1)
+        XCTAssertTrue(panel.restoreTransitionPlacements.isEmpty)
+        XCTAssertEqual(handle.dismissForRestoreCount, 0)
         XCTAssertFalse(handle.isVisible)
         XCTAssertTrue(panel.isVisible)
         XCTAssertEqual(panel.presentCount, 2)
@@ -250,10 +250,12 @@ final class PinCoordinatorTests: XCTestCase {
             visibleFramesProvider: { [visibleFrame] },
             geometryStore: geometryStore
         )
-        coordinator.show(page: try makePage(id: firstPageID, title: "Roadmap"))
+        let page = try makePage(id: firstPageID, title: "Roadmap")
+        coordinator.show(page: page)
         XCTAssertTrue(coordinator.stash(visibleFrames: [visibleFrame]))
 
-        handle.restore()
+        coordinator.show(page: page)
+        XCTAssertEqual(panel.restoreTransitionPlacements, handle.placements)
         XCTAssertNotEqual(panel.frame, originalFrame)
         XCTAssertTrue(coordinator.stash(visibleFrames: [visibleFrame]))
 
@@ -276,10 +278,12 @@ final class PinCoordinatorTests: XCTestCase {
             visibleFramesProvider: { [visibleFrame] },
             geometryStore: geometryStore
         )
-        coordinator.show(page: try makePage(id: firstPageID, title: "Roadmap"))
+        let page = try makePage(id: firstPageID, title: "Roadmap")
+        coordinator.show(page: page)
         XCTAssertTrue(coordinator.stash(visibleFrames: [visibleFrame]))
 
-        handle.restore()
+        coordinator.show(page: page)
+        XCTAssertEqual(panel.restoreTransitionPlacements, handle.placements)
         XCTAssertNotEqual(panel.frame, originalFrame)
         XCTAssertTrue(coordinator.stashCurrentPageImmediately())
 
@@ -368,10 +372,12 @@ final class PinCoordinatorTests: XCTestCase {
         )
         var recordedManualSizes: [CGSize] = []
         coordinator.onManualResizeCompletion = { recordedManualSizes.append($0) }
-        coordinator.show(page: try makePage(id: firstPageID, title: "Roadmap"))
+        let page = try makePage(id: firstPageID, title: "Roadmap")
+        coordinator.show(page: page)
         XCTAssertTrue(coordinator.stash(visibleFrames: [visibleFrame]))
 
-        handle.restore()
+        coordinator.show(page: page)
+        XCTAssertEqual(panel.restoreTransitionPlacements, handle.placements)
         XCTAssertLessThan(panel.frame.width, originalFrame.width)
         XCTAssertLessThan(panel.frame.height, originalFrame.height)
 
@@ -958,6 +964,7 @@ final class PinCoordinatorTests: XCTestCase {
         events.removeAll()
         XCTAssertTrue(coordinator.stashOrRestoreCurrentPage())
         XCTAssertEqual(events, ["panel.present", "handle.orderOut"])
+        XCTAssertTrue(panel.restoreTransitionPlacements.isEmpty)
     }
 
     func testTemporaryPeekRestashOrdersOutImmediatelyAfterPresentingHandle() throws {
