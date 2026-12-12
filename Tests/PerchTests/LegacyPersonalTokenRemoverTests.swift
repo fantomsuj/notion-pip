@@ -35,6 +35,39 @@ final class LegacyPersonalTokenRemoverTests: XCTestCase {
         XCTAssertNoThrow(try remover.remove())
     }
 
+    func testRemovalTreatsMissingEntitlementOnDataProtectionKeychainAsSuccess() throws {
+        let defaults = try makeCleanupDefaults()
+        var queries: [[String: Any]] = []
+        let remover = LegacyPersonalTokenRemover { query in
+            queries.append(query)
+            if query[kSecUseDataProtectionKeychain as String] as? Bool == true {
+                return errSecMissingEntitlement
+            }
+            return errSecItemNotFound
+        }
+
+        XCTAssertTrue(try LegacyPersonalTokenCleanup(defaults: defaults, remover: remover).runIfNeeded())
+        XCTAssertEqual(queries.count, 2)
+        XCTAssertFalse(try LegacyPersonalTokenCleanup(defaults: defaults, remover: remover).runIfNeeded())
+        XCTAssertEqual(queries.count, 2)
+    }
+
+    func testRemovalStillReportsMissingEntitlementOnLegacyKeychain() {
+        let remover = LegacyPersonalTokenRemover { query in
+            if query[kSecUseDataProtectionKeychain as String] as? Bool == true {
+                return errSecItemNotFound
+            }
+            return errSecMissingEntitlement
+        }
+
+        XCTAssertThrowsError(try remover.remove()) { error in
+            XCTAssertEqual(
+                error as? LegacyPersonalTokenRemovalError,
+                .unexpectedStatus(errSecMissingEntitlement)
+            )
+        }
+    }
+
     func testRemovalAttemptsBothItemsAndReportsUnexpectedStatus() {
         var deletionCount = 0
         let remover = LegacyPersonalTokenRemover { _ in
