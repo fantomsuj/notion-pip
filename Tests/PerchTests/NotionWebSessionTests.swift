@@ -140,6 +140,49 @@ final class NotionWebSessionTests: XCTestCase {
         XCTAssertEqual(shortcutEnd.metadata.webViewRetention, .warm)
     }
 
+    func testStaleAttachmentCannotFocusOrFinishTheNextWarmPresentation() throws {
+        let signposter = PerformanceSignposterSpy()
+        var attachmentActions: [@MainActor () -> Void] = []
+        var focusCount = 0
+        let session = NotionWebSession(
+            loadRequest: { _, _ in },
+            scheduleAfterAttachment: { attachmentActions.append($0) },
+            focusWebView: { _ in focusCount += 1 },
+            performanceSignposter: signposter
+        )
+        try session.activate(page: makePage(id: firstPageID, title: "Roadmap"))
+        let webView = try XCTUnwrap(session.webView)
+        session.webView(webView, didFinish: nil)
+
+        func showViaShortcut() throws -> PerformanceIntervalToken {
+            session.panelDidHide()
+            let token = try XCTUnwrap(signposter.begin(.shortcutPressToUsefulContent))
+            session.beginShortcutPresentationMeasurement(
+                signposter: signposter, token: token, retention: .warm
+            )
+            session.panelDidShow()
+            return token
+        }
+
+        let firstShortcut = try showViaShortcut()
+        let firstResume = try XCTUnwrap(
+            signposter.beginRecords.last { $0.operation == .hiddenPanelWarmResume }?.token
+        )
+        let staleActions = attachmentActions
+        attachmentActions.removeAll()
+        let secondShortcut = try showViaShortcut()
+
+        staleActions.forEach { $0() }
+        XCTAssertEqual(focusCount, 0)
+        XCTAssertEqual(signposter.endCalls.first { $0.token == firstShortcut }?.outcome, .cancelled)
+        XCTAssertEqual(signposter.endCalls.first { $0.token == firstResume }?.outcome, .cancelled)
+        XCTAssertNil(signposter.endCalls.first { $0.token == secondShortcut })
+
+        attachmentActions.forEach { $0() }
+        XCTAssertEqual(focusCount, 1)
+        XCTAssertEqual(signposter.endCalls.first { $0.token == secondShortcut }?.outcome, .success)
+    }
+
     func testEvictedShortcutPresentationWaitsForNavigationReadiness() throws {
         let signposter = PerformanceSignposterSpy()
         let documentID = UUID()
@@ -1326,6 +1369,27 @@ final class NotionWebSessionTests: XCTestCase {
 
         XCTAssertFalse(session.webView === webView)
         XCTAssertEqual(recorder.restoreCount, 0)
+    }
+
+    func testPressureEvictionCancelsUnfinishedRestorationBeforeNextShow() throws {
+        let signposter = PerformanceSignposterSpy()
+        let session = NotionWebSession(
+            loadRequest: { _, _ in },
+            performanceSignposter: signposter
+        )
+        try session.activate(page: makePage(id: firstPageID, title: "Roadmap"))
+        let token = try XCTUnwrap(
+            signposter.beginRecords.first { $0.operation == .notionSessionRestoration }?.token
+        )
+        session.panelDidHide()
+        session.handleMemoryPressure(.warning)
+
+        XCTAssertNil(session.webView)
+        XCTAssertEqual(signposter.endCalls.filter { $0.token == token }.map(\.outcome), [.cancelled])
+
+        session.panelDidShow()
+        session.webView(try XCTUnwrap(session.webView), didFinish: nil)
+        XCTAssertEqual(signposter.endCalls.filter { $0.token == token }.map(\.outcome), [.cancelled])
     }
 
     func testExplicitEvictionCleansUpSuspendedWebView() throws {
