@@ -20,15 +20,25 @@ struct LegacyPersonalTokenRemover {
     }
 
     func remove() throws {
-        let statuses = [
-            deleteItem(dataProtectionQuery),
-            deleteItem(legacyQuery),
-        ]
-        if let unexpectedStatus = statuses.first(where: {
-            $0 != errSecSuccess && $0 != errSecItemNotFound
-        }) {
-            throw LegacyPersonalTokenRemovalError.unexpectedStatus(unexpectedStatus)
+        let dataProtectionStatus = deleteItem(dataProtectionQuery)
+        let legacyStatus = deleteItem(legacyQuery)
+
+        if !Self.isAcceptableDataProtectionStatus(dataProtectionStatus) {
+            throw LegacyPersonalTokenRemovalError.unexpectedStatus(dataProtectionStatus)
         }
+        if !Self.isAcceptableLegacyStatus(legacyStatus) {
+            throw LegacyPersonalTokenRemovalError.unexpectedStatus(legacyStatus)
+        }
+    }
+
+    private static func isAcceptableLegacyStatus(_ status: OSStatus) -> Bool {
+        status == errSecSuccess || status == errSecItemNotFound
+    }
+
+    private static func isAcceptableDataProtectionStatus(_ status: OSStatus) -> Bool {
+        // Builds without a Data Protection keychain entitlement receive
+        // errSecMissingEntitlement (-34018) and cannot store items there.
+        isAcceptableLegacyStatus(status) || status == errSecMissingEntitlement
     }
 
     private var legacyQuery: [String: Any] {
