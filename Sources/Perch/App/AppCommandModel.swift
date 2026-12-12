@@ -10,7 +10,8 @@ enum AppCommandID: Int, CaseIterable, Sendable {
 
 struct AppCommand {
     let id: AppCommandID
-    let title: String
+    private let resolveTitle: @MainActor () -> String
+    @MainActor var title: String { resolveTitle() }
     let keyEquivalent: String
     let modifierMask: NSEvent.ModifierFlags
     private let enabled: @MainActor () -> Bool
@@ -23,14 +24,14 @@ struct AppCommand {
 
     init(
         id: AppCommandID,
-        title: String,
+        title: @autoclosure @escaping @MainActor () -> String,
         keyEquivalent: String = "",
         modifierMask: NSEvent.ModifierFlags = .command,
         isEnabled: @escaping @MainActor () -> Bool = { true },
         action: @escaping @MainActor () -> Void
     ) {
         self.id = id
-        self.title = title
+        resolveTitle = title
         self.keyEquivalent = keyEquivalent
         self.modifierMask = modifierMask
         enabled = isEnabled
@@ -70,6 +71,7 @@ final class AppCommandModel {
         newNotionPage: @escaping @MainActor () -> Void,
         settings: @escaping @MainActor () -> Void,
         gettingStarted: @escaping @MainActor () -> Void,
+        hasPendingUpdate: @escaping @MainActor () -> Bool = { false },
         canCheckForUpdates: @escaping @MainActor () -> Bool,
         checkForUpdates: @escaping @MainActor () -> Void,
         quit: @escaping @MainActor () -> Void
@@ -97,7 +99,7 @@ final class AppCommandModel {
                 ),
                 AppCommand(
                     id: .checkForUpdates,
-                    title: "Check for Updates…",
+                    title: hasPendingUpdate() ? "Update Available…" : "Check for Updates…",
                     isEnabled: canCheckForUpdates,
                     action: checkForUpdates
                 ),
