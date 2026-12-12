@@ -1183,10 +1183,15 @@ final class PinCoordinatorTests: XCTestCase {
         )
         let geometryStore = CountingPanelGeometryStore()
         let mouse = MutableBoolean(true)
+        var onNextMouseCheck: (() -> Void)?
         let coordinator = PiPPanelCoordinator(
             panel: panel,
             pageLoader: FakePageLoader(),
-            isPrimaryMouseButtonPressed: { mouse.value },
+            isPrimaryMouseButtonPressed: {
+                onNextMouseCheck?()
+                onNextMouseCheck = nil
+                return mouse.value
+            },
             visibleFramesProvider: { [screen] },
             initialPreferredContentSize: panel.frame.size,
             geometryStore: geometryStore
@@ -1200,11 +1205,15 @@ final class PinCoordinatorTests: XCTestCase {
             )
             coordinator.recordPanelMove()
         }
-        try await Task.sleep(for: .milliseconds(200))
+        let checkedWhileDragging = expectation(description: "Snap task checked the held mouse button")
+        onNextMouseCheck = { checkedWhileDragging.fulfill() }
+        await fulfillment(of: [checkedWhileDragging], timeout: 5)
         XCTAssertEqual(geometryStore.saveCount, savesBeforeDrag)
 
+        let saved = expectation(description: "Drag geometry saved after release")
+        geometryStore.onSave = { saved.fulfill() }
         mouse.value = false
-        try await Task.sleep(for: .milliseconds(200))
+        await fulfillment(of: [saved], timeout: 5)
 
         XCTAssertEqual(geometryStore.saveCount, savesBeforeDrag + 1)
         XCTAssertEqual(
@@ -2352,6 +2361,7 @@ private final class MutableVisibleFrames {
 }
 
 private final class CountingPanelGeometryStore: PanelGeometryPersisting {
+    var onSave: (() -> Void)?
     private(set) var saveCount = 0
     private var geometry: PanelGeometry?
 
@@ -2362,6 +2372,7 @@ private final class CountingPanelGeometryStore: PanelGeometryPersisting {
     func save(_ geometry: PanelGeometry) throws {
         saveCount += 1
         self.geometry = geometry
+        onSave?()
     }
 }
 
