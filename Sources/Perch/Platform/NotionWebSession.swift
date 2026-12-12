@@ -173,6 +173,8 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     private var browserLoginTimeoutCancellable: AnyCancellable?
     private var browserHandoffRedemptionCancellable: AnyCancellable?
     var onRestorationCaptured: (@MainActor (DurablePageRestoration) -> Void)?
+    private let scheduleCaptureTimeout: NotionWebEvictionScheduler
+    private var captureTimeout: AnyCancellable?
     private var selectionCaptureGeneration = 0
     private var savedEditorSelection: (
         pageID: String,
@@ -373,6 +375,8 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
                 }
             }
         },
+        scheduleCaptureTimeout: @escaping NotionWebEvictionScheduler =
+            NotionWebSession.scheduleOnMainActor(after:action:),
         scheduleAfterAttachment: @escaping NotionWebAttachmentScheduler = { action in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
@@ -412,6 +416,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     ) {
         self.webView = nil
         self.hiddenIdleEvictionDelay = hiddenIdleEvictionDelay
+        self.scheduleCaptureTimeout = scheduleCaptureTimeout
         self.scheduleHiddenIdleEviction = scheduleHiddenIdleEviction
         self.openURL = openURL
         self.browserAuthenticationSessionFactory = browserAuthenticationSessionFactory
@@ -614,6 +619,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         let warmResumeToken = measuresWarmResume
             ? warmResumeSignposter?.begin(.hiddenPanelWarmResume)
             : nil
+        captureTimeout = nil
         selectionCaptureGeneration &+= 1
         hiddenIdleEvictionCancellable = nil
         let resumeCommand = lifecycleController.panelDidShow(
@@ -1270,6 +1276,13 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
             return
         }
 
+        // A stalled renderer must not keep a hidden editor attached indefinitely.
+        captureTimeout = scheduleCaptureTimeout(0.5) { [weak self, weak webView] in
+            guard let self, let webView, self.webView === webView,
+                  self.selectionCaptureGeneration == generation,
+                  self.captureTimeout != nil, !self.panelIsVisible else { return }
+            self.invalidateEditorSelectionAndSuspendIfHidden()
+        }
         selectionEvaluator(webView, .capture) { [weak self, weak webView] result in
             guard let self,
                   let webView,
@@ -1282,6 +1295,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
                 return
             }
 
+            self.captureTimeout = nil
             if case let .success(value) = result,
                let snapshot = NotionEditorSelectionSnapshot(javaScriptValue: value)
             {
@@ -1292,6 +1306,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     }
 
     private func invalidateEditorSelection() {
+        captureTimeout = nil
         selectionCaptureGeneration &+= 1
         savedEditorSelection = nil
     }
@@ -1527,69 +1542,6 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         webView.isInspectable = true
         #endif
         return webView
-    }
-
-    static func restoreScroll(
-        in webView: WKWebView,
-        restoration: DurablePageRestoration,
-        callAsyncJavaScript: @escaping NotionWebScrollJavaScriptCaller = {
-            webView,
-            script,
-            arguments in
-            try await webView.callAsyncJavaScript(
-                script,
-                arguments: arguments,
-                in: nil,
-                contentWorld: .page
-            )
-        }
-    ) {
-        Task { @MainActor [weak webView] in
-            guard let webView else { return }
-            // Notion renders its page scroller late, so look it up again on every attempt
-            // and keep retrying until the target is reachable or the deadline passes.
-            let script = """
-                \(NotionScrollBridge.scrollerHelpers)
-                return await new Promise((resolve) => {
-                  const deadline = performance.now() + timeoutMilliseconds;
-                  const apply = () => {
-                    const scroller = perchNotionScroller();
-                    if (scroller) {
-                      const maximum = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-                      const target = maximum > 0
-                        ? Math.max(scrollY, maximum * scrollProgress)
-                        : scrollY;
-                      scroller.scrollTo(scrollX, target);
-                      if (Math.abs(scroller.scrollTop - target) < tolerancePixels) {
-                        resolve(true);
-                        return;
-                      }
-                    }
-                    if (performance.now() >= deadline) {
-                      resolve(false);
-                      return;
-                    }
-                    window.setTimeout(
-                      () => window.requestAnimationFrame(apply),
-                      retryDelayMilliseconds
-                    );
-                  };
-                  apply();
-                });
-                """
-            _ = try? await callAsyncJavaScript(
-                webView,
-                script,
-                [
-                    "scrollX": restoration.scrollX,
-                    "scrollY": restoration.scrollY,
-                    "scrollProgress": restoration.scrollProgress,
-                    "timeoutMilliseconds": 2000,
-                    "tolerancePixels": 4,
-                    "retryDelayMilliseconds": 100,
-                ]
-            )
-        }
     }
 }
 

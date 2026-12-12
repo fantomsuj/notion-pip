@@ -5,6 +5,26 @@ import XCTest
 
 @MainActor
 final class PiPPanelGeometryTests: XCTestCase {
+    func testMoveBurstReadsLatestFrameOnceAndCancellationDropsPendingWork() async {
+        let scheduler = PanelMoveScheduler()
+        var frame = 0
+        var reads: [Int] = []
+        for value in 1...100 {
+            frame = value
+            scheduler.enqueue { reads.append(frame) }
+        }
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        XCTAssertEqual(reads, [100])
+        scheduler.enqueue { reads.append(-1) }
+        scheduler.cancel()
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        XCTAssertEqual(reads, [100])
+    }
+
     func testDropCompositionForwardsTitleProviderToProductionHandle() async throws {
         let visibleFrame = CGRect(x: 0, y: 0, width: 1_200, height: 900)
         let handlePanel = makeDropHandlePanel()

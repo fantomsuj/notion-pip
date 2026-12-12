@@ -4,307 +4,6 @@ import QuartzCore
 import SwiftUI
 
 @MainActor
-protocol PiPPanelWindow: AnyObject {
-    var frame: CGRect { get }
-    var isVisible: Bool { get }
-    var isExpanded: Bool { get }
-    var isTrackpadMoveActive: Bool { get }
-    var isInLiveResize: Bool { get }
-    var onClose: (@MainActor () -> Void)? { get set }
-    func present()
-    func presentFromStash(
-        placement: PanelStashPlacement,
-        restoredFrame: CGRect,
-        completion: @escaping @MainActor () -> Void
-    )
-    func presentForPullReveal(at frame: CGRect)
-    func pulseLocateHalo()
-    func playSpaceTransition(
-        _ animation: SpaceTransitionAnimation,
-        completion: @escaping @MainActor () -> Void
-    )
-    func cancelSpaceTransition()
-    func orderOut()
-    func dismissForStash(
-        toward placement: PanelStashPlacement,
-        restoring restoreFrame: CGRect,
-        completion: @escaping @MainActor () -> Void
-    )
-    func cancelPendingStashDismissal()
-    func restoreFromExpandedState()
-    func setFrame(_ frame: CGRect, display: Bool)
-    func setFrame(_ frame: CGRect, display: Bool, animate: Bool)
-    func setFrame(
-        _ frame: CGRect,
-        display: Bool,
-        animate: Bool,
-        completion: @escaping @MainActor () -> Void
-    )
-}
-
-extension PiPPanelWindow {
-    var isTrackpadMoveActive: Bool { false }
-    var isInLiveResize: Bool { false }
-
-    func cancelPendingStashDismissal() {}
-
-    func presentForPullReveal(at frame: CGRect) {
-        setFrame(frame, display: false)
-        present()
-    }
-
-    func pulseLocateHalo() {}
-
-    func playSpaceTransition(
-        _: SpaceTransitionAnimation,
-        completion: @escaping @MainActor () -> Void
-    ) {
-        completion()
-    }
-
-    func cancelSpaceTransition() {}
-
-    func presentFromStash(
-        placement: PanelStashPlacement,
-        restoredFrame: CGRect,
-        completion: @escaping @MainActor () -> Void
-    ) {
-        setFrame(restoredFrame, display: false)
-        present()
-        completion()
-    }
-
-    func setFrame(_ frame: CGRect, display: Bool, animate: Bool) {
-        setFrame(frame, display: display)
-    }
-
-    func setFrame(
-        _ frame: CGRect,
-        display: Bool,
-        animate: Bool,
-        completion: @escaping @MainActor () -> Void
-    ) {
-        setFrame(frame, display: display, animate: animate)
-        completion()
-    }
-}
-
-extension PiPPanelWindow {
-    func dismissForStash(
-        toward placement: PanelStashPlacement,
-        restoring restoreFrame: CGRect,
-        completion: @escaping @MainActor () -> Void
-    ) {
-        setFrame(restoreFrame, display: false)
-        orderOut()
-        completion()
-    }
-}
-
-@MainActor
-protocol PiPStashHandle: AnyObject {
-    var isVisible: Bool { get }
-    func configurePullRevealTravel(_ travel: CGFloat)
-    func present(
-        placement: PanelStashPlacement,
-        onRestore: @escaping @MainActor () -> Void,
-        onPlacementChange: @escaping @MainActor (PanelStashPlacement) -> Void,
-        onPullRevealChange: @escaping @MainActor (CGFloat) -> Void,
-        onPullRevealEnd: @escaping @MainActor (CGFloat) -> Bool
-    )
-    func present(
-        placement: PanelStashPlacement,
-        entrance: PiPStashHandleEntrance,
-        onRestore: @escaping @MainActor () -> Void,
-        onPlacementChange: @escaping @MainActor (PanelStashPlacement) -> Void,
-        onPullRevealChange: @escaping @MainActor (CGFloat) -> Void,
-        onPullRevealEnd: @escaping @MainActor (CGFloat) -> Bool
-    )
-    func dismissForRestore()
-    func playSpaceTransition(
-        _ animation: SpaceTransitionAnimation,
-        completion: @escaping @MainActor () -> Void
-    )
-    func cancelSpaceTransition()
-    func orderOut()
-}
-
-enum PiPStashHandleEntrance: Equatable, Sendable {
-    case immediate
-    case coordinated
-}
-
-extension PiPStashHandle {
-    func configurePullRevealTravel(_ travel: CGFloat) {}
-
-    func present(
-        placement: PanelStashPlacement,
-        entrance: PiPStashHandleEntrance,
-        onRestore: @escaping @MainActor () -> Void,
-        onPlacementChange: @escaping @MainActor (PanelStashPlacement) -> Void,
-        onPullRevealChange: @escaping @MainActor (CGFloat) -> Void,
-        onPullRevealEnd: @escaping @MainActor (CGFloat) -> Bool
-    ) {
-        present(
-            placement: placement,
-            onRestore: onRestore,
-            onPlacementChange: onPlacementChange,
-            onPullRevealChange: onPullRevealChange,
-            onPullRevealEnd: onPullRevealEnd
-        )
-    }
-
-    func dismissForRestore() {
-        orderOut()
-    }
-
-    func playSpaceTransition(
-        _: SpaceTransitionAnimation,
-        completion: @escaping @MainActor () -> Void
-    ) {
-        completion()
-    }
-
-    func cancelSpaceTransition() {}
-}
-
-enum PanelStashTransition {
-    static let duration = MotionTokens.Duration.fast
-    static let handleSettleDuration = MotionTokens.Duration.quick
-    static let handleSettleDelay: Duration = .milliseconds(140)
-    static let handleSettleOffset: CGFloat = 12
-
-    private static let horizontalCompression: CGFloat = 0.88
-    private static let verticalCompression: CGFloat = 0.94
-    private static let outwardTravel: CGFloat = 48
-
-    static func panelTargetFrame(
-        from frame: CGRect,
-        toward placement: PanelStashPlacement
-    ) -> CGRect {
-        let anchor = CGPoint(x: placement.frame.midX, y: placement.frame.midY)
-        let outwardOffset = placement.side == .left ? -outwardTravel : outwardTravel
-        return CGRect(
-            x: anchor.x + (frame.minX - anchor.x) * horizontalCompression + outwardOffset,
-            y: anchor.y + (frame.minY - anchor.y) * verticalCompression,
-            width: frame.width * horizontalCompression,
-            height: frame.height * verticalCompression
-        )
-    }
-
-    static func unsettledHandleFrame(for placement: PanelStashPlacement) -> CGRect {
-        placement.frame.offsetBy(
-            dx: placement.side == .left ? -handleSettleOffset : handleSettleOffset,
-            dy: 0
-        )
-    }
-
-    static func timingFunction() -> CAMediaTimingFunction {
-        CAMediaTimingFunction(controlPoints: 0.65, 0, 0.35, 1)
-    }
-}
-
-enum PiPPresentationState: Equatable, Sendable {
-    case unavailable
-    case visible
-    case stashed
-}
-
-@MainActor
-protocol PiPPanelCoordinating: AnyObject {
-    var onExternalPresentationAction: (@MainActor () -> Void)? { get set }
-    var onPresentationStateChange: (@MainActor () -> Void)? { get set }
-    var currentPage: NotionPageReference? { get }
-    var currentCustomURL: CustomPinnedURL? { get }
-    var presentationState: PiPPresentationState { get }
-    func show(page: NotionPageReference)
-    func show(page: NotionPageReference, restoration: DurablePageRestoration?)
-    func show(customURL: CustomPinnedURL)
-    /// Pins a page at launch while leaving the panel stashed, without loading it.
-    func restoreStashed(page: NotionPageReference, restoration: DurablePageRestoration?)
-    /// Pins a custom URL at launch while leaving the panel stashed, without loading it.
-    func restoreStashed(customURL: CustomPinnedURL)
-    func reloadPinnedPage(_ page: NotionPageReference)
-    func reloadCustomPinnedURL(_ url: CustomPinnedURL)
-    func createNewPage()
-    func showCurrentPage() -> Bool
-    func showCurrentPageFromShortcut(
-        measurement: ShortcutPresentationMeasurement
-    ) -> Bool
-    func stashCurrentPageImmediately() -> Bool
-    func stashOrRestoreCurrentPage() -> Bool
-    func performGlobalShortcutAction() -> Bool
-    func replace(page: NotionPageReference)
-    func replace(page: NotionPageReference, restoration: DurablePageRestoration?)
-    func setStashHandleHidden(_ hidden: Bool)
-}
-
-extension PiPPanelCoordinating {
-    var onExternalPresentationAction: (@MainActor () -> Void)? {
-        get { nil }
-        set {}
-    }
-
-    var onPresentationStateChange: (@MainActor () -> Void)? {
-        get { nil }
-        set {}
-    }
-
-    func show(page: NotionPageReference, restoration: DurablePageRestoration?) {
-        show(page: page)
-    }
-
-    var currentCustomURL: CustomPinnedURL? { nil }
-
-    func show(customURL _: CustomPinnedURL) {}
-
-    func restoreStashed(page: NotionPageReference, restoration: DurablePageRestoration?) {
-        show(page: page, restoration: restoration)
-    }
-
-    func restoreStashed(customURL: CustomPinnedURL) {
-        show(customURL: customURL)
-    }
-
-    func reloadCustomPinnedURL(_: CustomPinnedURL) {}
-
-    func createNewPage() {}
-
-    func replace(page: NotionPageReference, restoration: DurablePageRestoration?) {
-        replace(page: page)
-    }
-
-    func performGlobalShortcutAction() -> Bool {
-        stashOrRestoreCurrentPage()
-    }
-
-    func setStashHandleHidden(_: Bool) {}
-
-    func showCurrentPageFromShortcut(
-        measurement: ShortcutPresentationMeasurement
-    ) -> Bool {
-        let result = showCurrentPage()
-        let outcome: PerformanceOutcome = result ? .success : .failure
-        let metadata = PerformanceMetadata(webViewRetention: .unknown)
-        measurement.signposter.end(
-            measurement.requestToken,
-            outcome: outcome,
-            metadata: metadata
-        )
-        measurement.signposter.end(
-            measurement.usefulContentToken,
-            outcome: outcome,
-            metadata: metadata
-        )
-        return result
-    }
-
-    func stashCurrentPageImmediately() -> Bool {
-        stashOrRestoreCurrentPage()
-    }
-}
-
-@MainActor
 final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositioning {
     private static let autosaveName = "PerchPanel"
 
@@ -329,7 +28,7 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
     private var spaceTransitionState = SpaceTransitionState.idle
     private var spaceTransitionHintTimeout: Task<Void, Never>?
     private var isSpaceTransitionActive = false
-    private var cornerSnapTask: Task<Void, Never>?
+    private let moveScheduler = PanelMoveScheduler()
     private var initialFrameProvider: (@MainActor () -> CGRect?)?
     private var activeStashPlacement: PanelStashPlacement?
     private var activeStashIntent: PanelStashIntent?
@@ -614,8 +313,10 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
             object: panel,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.recordPanelMove()
+            MainActor.assumeIsolated {
+                self?.moveScheduler.enqueue { [weak self] in
+                    self?.recordPanelMove()
+                }
             }
         }
         panel.onClose = { [weak self] in
@@ -637,7 +338,7 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
         }
         spaceTransitionObserver?.stop()
         spaceTransitionHintTimeout?.cancel()
-        cornerSnapTask?.cancel()
+        moveScheduler.cancel()
     }
 
     func show(page: NotionPageReference) {
@@ -1434,11 +1135,12 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
         else {
             return
         }
-        updateSnapTargetVisibility()
+        let topology = currentTopology()
+        updateSnapTargetVisibility(topology: topology)
         scheduleCornerSnap()
         guard let visibleFrame = PanelFramePolicy.targetVisibleFrame(
             for: panel.frame,
-            from: currentTopology().visibleFrames
+            from: topology.visibleFrames
         ) else {
             return
         }
@@ -1463,6 +1165,7 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
             }
             commitCurrentGeometry(
                 desiredContentSize: desiredContentSize,
+                topology: topology,
                 persist: false
             )
             return
@@ -1475,16 +1178,14 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
         }
         commitCurrentGeometry(
             desiredContentSize: desiredContentSize,
+            topology: topology,
             frame: stableFrame,
             persist: false
         )
     }
 
     private func scheduleCornerSnap() {
-        cornerSnapTask?.cancel()
-        cornerSnapTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(140))
-            guard !Task.isCancelled else { return }
+        moveScheduler.afterQuietPeriod { [weak self] in
             guard let self else { return }
             guard !panel.isExpanded, !isStashDismissalActive else {
                 savePendingPanelMove()
@@ -1566,21 +1267,21 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
         )
     }
 
-    private func updateSnapTargetVisibility() {
+    private func updateSnapTargetVisibility(topology: DisplayTopology) {
         guard isPrimaryMouseButtonPressed() else {
             snapTargetPresenter?.dismiss()
             return
         }
         if PanelStashPolicy.dragDecision(
             for: logicalPanelFrame,
-            topology: currentTopology()
+            topology: topology
         ) != nil {
             snapTargetPresenter?.dismiss()
             return
         }
         guard let target = PanelFramePolicy.cornerSnapTarget(
             for: panel.frame,
-            visibleFrames: currentTopology().visibleFrames
+            visibleFrames: topology.visibleFrames
         ) else {
             snapTargetPresenter?.dismiss()
             return
@@ -1672,8 +1373,7 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
     }
 
     private func cancelPendingCornerSnap() {
-        cornerSnapTask?.cancel()
-        cornerSnapTask = nil
+        moveScheduler.cancel()
         snapTargetPresenter?.dismiss()
         savePendingPanelMove()
     }
@@ -1778,513 +1478,5 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
         guard wasActive else { return }
         panel.cancelSpaceTransition()
         stashHandle?.cancelSpaceTransition()
-    }
-}
-
-final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
-    static let stashCloseButtonLabel = "Stash Perch to Side"
-    static let stashCloseButtonHelp = "Move Perch to the nearest screen edge"
-    private static let springAnimationDuration = MotionTokens.Duration.medium
-    private var stashAnimationGeneration = 0
-    private var spaceTransitionGeneration = 0
-    private var pendingStashOriginalFrame: CGRect?
-    private var frameAnimationGeneration = 0
-    private var pendingFrameAnimationCompletion: (@MainActor () -> Void)?
-    private var spaceTransitionTask: Task<Void, Never>?
-    private var spaceTransitionSavedIgnoresMouseEvents: Bool?
-    private var locateHaloTask: Task<Void, Never>?
-    private var locateHaloPanel: NSPanel?
-    private let topEdgeTrackpadMoveController = TopEdgeTrackpadMoveController()
-
-    var onClose: (@MainActor () -> Void)?
-
-    var isExpanded: Bool {
-        styleMask.contains(.fullScreen) || isZoomed
-    }
-
-    var isTrackpadMoveActive: Bool {
-        topEdgeTrackpadMoveController.isActive
-    }
-
-    var isInLiveResize: Bool {
-        inLiveResize
-    }
-
-    override var canBecomeKey: Bool {
-        true
-    }
-
-    override func sendEvent(_ event: NSEvent) {
-        #if PERCH_DEVELOPER
-        if event.type == .keyDown {
-            super.sendEvent(event)
-            // Measured after Perch has passed the key on, so it covers both the
-            // wait for the main thread and Perch's own handling.
-            if !event.isARepeat {
-                DeveloperDiagnosticsLog.shared.recordKeyDelay(
-                    eventTimestamp: event.timestamp,
-                    stage: .perch
-                )
-            }
-            return
-        }
-        #endif
-        guard event.type == .scrollWheel,
-            let contentView
-        else {
-            super.sendEvent(event)
-            return
-        }
-
-        let phase = TopEdgeTrackpadMovePhase(appKitPhase: event.phase)
-        let momentumPhase = TopEdgeTrackpadMovePhase(appKitPhase: event.momentumPhase)
-        // Only a gesture's first event reads the visible frame, so skip the
-        // NSScreen lookup for every other scroll event.
-        let visibleFrame: CGRect? = if TopEdgeTrackpadMoveController.needsVisibleFrame(
-            phase: phase,
-            momentumPhase: momentumPhase
-        ) {
-            PanelFramePolicy.targetVisibleFrame(
-                for: frame,
-                from: NSScreen.screens.map(\.visibleFrame)
-            )
-        } else {
-            nil
-        }
-        let input = TopEdgeTrackpadMoveInput(
-            phase: phase,
-            momentumPhase: momentumPhase,
-            hasPreciseScrollingDeltas: event.hasPreciseScrollingDeltas,
-            locationInContent: contentView.convert(event.locationInWindow, from: nil),
-            contentBounds: contentView.bounds,
-            isContentFlipped: contentView.isFlipped,
-            isExpanded: topEdgeTrackpadMoveController.needsExpandedState(
-                phase: phase,
-                momentumPhase: momentumPhase
-            ) && isExpanded,
-            visibleFrame: visibleFrame,
-            translation: CGSize(
-                width: event.scrollingDeltaX,
-                height: event.scrollingDeltaY
-            )
-        )
-        guard !handleTopEdgeTrackpadMove(input) else { return }
-        super.sendEvent(event)
-    }
-
-    @discardableResult
-    func handleTopEdgeTrackpadMove(_ input: TopEdgeTrackpadMoveInput) -> Bool {
-        switch topEdgeTrackpadMoveController.handle(input) {
-        case .forward:
-            return false
-        case .consume:
-            return true
-        case let .move(translation, visibleFrame):
-            let proposedFrame = frame.offsetBy(
-                dx: translation.width,
-                dy: translation.height
-            )
-            setFrame(
-                PanelFramePolicy.clampedAllowingHorizontalOverhang(
-                    proposedFrame,
-                    visibleFrames: [visibleFrame],
-                    displayFrame: screen?.frame
-                ),
-                display: isVisible
-            )
-            return true
-        }
-    }
-
-    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
-        let unconstrainedHorizontally = PanelFramePolicy.preservingHorizontalOrigin(
-            of: frameRect,
-            in: super.constrainFrameRect(frameRect, to: screen)
-        )
-        guard let screen else { return unconstrainedHorizontally }
-        return PanelFramePolicy.cappingHorizontalOverhang(
-            unconstrainedHorizontally,
-            displayFrame: screen.frame
-        )
-    }
-
-    override func close() {
-        if let onClose {
-            onClose()
-        } else {
-            orderOut(nil)
-        }
-    }
-
-    override func orderOut(_ sender: Any?) {
-        topEdgeTrackpadMoveController.reset()
-        cancelSpaceTransition()
-        super.orderOut(sender)
-    }
-
-    func configureCloseButtonForStash() {
-        guard let closeButton = standardWindowButton(.closeButton) else { return }
-        closeButton.toolTip = Self.stashCloseButtonLabel
-        closeButton.setAccessibilityLabel(Self.stashCloseButtonLabel)
-        closeButton.setAccessibilityHelp(Self.stashCloseButtonHelp)
-    }
-
-    static func stashAnimationTargetFrame(
-        from frame: CGRect,
-        toward placement: PanelStashPlacement
-    ) -> CGRect {
-        PanelStashTransition.panelTargetFrame(from: frame, toward: placement)
-    }
-
-    /// A smooth ease-out that settles without overshoot, close to a critically
-    /// damped spring. AppKit drives it in step with the display, so it stays
-    /// smooth at 120 Hz.
-    static func springTimingFunction() -> CAMediaTimingFunction {
-        CAMediaTimingFunction(controlPoints: 0.2, 0.75, 0.3, 1)
-    }
-
-    func present() {
-        NSApp.activate(ignoringOtherApps: true)
-        makeKeyAndOrderFront(nil)
-    }
-
-    func playSpaceTransition(
-        _ animation: SpaceTransitionAnimation,
-        completion: @escaping @MainActor () -> Void
-    ) {
-        spaceTransitionTask?.cancel()
-        spaceTransitionGeneration &+= 1
-        let generation = spaceTransitionGeneration
-        guard isVisible else {
-            completion()
-            return
-        }
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            restoreSpaceTransitionAppearance()
-            completion()
-            return
-        }
-
-        if spaceTransitionSavedIgnoresMouseEvents == nil {
-            spaceTransitionSavedIgnoresMouseEvents = ignoresMouseEvents
-        }
-        ignoresMouseEvents = true
-        spaceTransitionTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await SpaceTransitionWindowAnimator.play(animation, on: [self])
-            guard !Task.isCancelled, spaceTransitionGeneration == generation else { return }
-            if case .hide = animation {
-                SpaceTransitionWindowAnimator.apply(
-                    SpaceTransitionMotionPolicy.departureFrame(
-                        direction: animation.direction
-                    ),
-                    to: [self]
-                )
-            } else {
-                restoreSpaceTransitionAppearance()
-            }
-            spaceTransitionTask = nil
-            completion()
-        }
-    }
-
-    func cancelSpaceTransition() {
-        let hadTransition = spaceTransitionTask != nil
-            || spaceTransitionSavedIgnoresMouseEvents != nil
-        spaceTransitionGeneration &+= 1
-        spaceTransitionTask?.cancel()
-        spaceTransitionTask = nil
-        guard hadTransition else { return }
-        restoreSpaceTransitionAppearance()
-    }
-
-    private func restoreSpaceTransitionAppearance() {
-        SpaceTransitionWindowAnimator.restore([self])
-        if let spaceTransitionSavedIgnoresMouseEvents {
-            ignoresMouseEvents = spaceTransitionSavedIgnoresMouseEvents
-            self.spaceTransitionSavedIgnoresMouseEvents = nil
-        }
-    }
-
-    func presentFromStash(
-        placement: PanelStashPlacement,
-        restoredFrame: CGRect,
-        completion: @escaping @MainActor () -> Void
-    ) {
-        cancelFrameAnimation()
-        cancelSpaceTransition()
-        stashAnimationGeneration &+= 1
-        let generation = stashAnimationGeneration
-        let transitionFrame = Self.stashAnimationTargetFrame(
-            from: restoredFrame,
-            toward: placement
-        )
-        pendingStashOriginalFrame = restoredFrame
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            pendingStashOriginalFrame = nil
-            setFrame(restoredFrame, display: false)
-            unfreezeContent()
-            present()
-            completion()
-            return
-        }
-
-        // Lay the page out once at its final size instead of on every frame.
-        freezeContent(forFrame: restoredFrame)
-        setFrame(transitionFrame, display: false)
-        alphaValue = 0
-        present()
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = PanelStashTransition.duration
-            context.timingFunction = PanelStashTransition.timingFunction()
-            animator().setFrame(restoredFrame, display: true)
-            animator().alphaValue = 1
-        } completionHandler: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self,
-                    stashAnimationGeneration == generation
-                else {
-                    return
-                }
-                pendingStashOriginalFrame = nil
-                setFrame(restoredFrame, display: false)
-                unfreezeContent()
-                alphaValue = 1
-                completion()
-            }
-        }
-    }
-
-    func presentForPullReveal(at frame: CGRect) {
-        cancelSpaceTransition()
-        cancelPendingStashDismissal()
-        cancelFrameAnimation()
-        setFrame(frame, display: false)
-        alphaValue = 1
-        orderFrontRegardless()
-    }
-
-    func pulseLocateHalo() {
-        locateHaloTask?.cancel()
-        removeLocateHalo()
-
-        let haloInset: CGFloat = 11
-        let haloPanel = NSPanel(
-            contentRect: frame.insetBy(dx: -haloInset, dy: -haloInset),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        haloPanel.isOpaque = false
-        haloPanel.backgroundColor = .clear
-        haloPanel.hasShadow = false
-        haloPanel.ignoresMouseEvents = true
-        haloPanel.hidesOnDeactivate = false
-        haloPanel.isReleasedWhenClosed = false
-        haloPanel.collectionBehavior = collectionBehavior
-        haloPanel.contentView = NSHostingView(rootView: LocateHaloView())
-        haloPanel.alphaValue = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : 0
-        addChildWindow(haloPanel, ordered: .above)
-        locateHaloPanel = haloPanel
-
-        let reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        locateHaloTask = Task { @MainActor [weak self, weak haloPanel] in
-            guard let self, let haloPanel else { return }
-            if reducesMotion {
-                try? await Task.sleep(for: .milliseconds(
-                    Int(MotionTokens.Duration.fast * 1000)
-                ))
-            } else {
-                await NSAnimationContext.runAnimationGroup { context in
-                    context.duration = MotionTokens.Duration.micro
-                    context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                    haloPanel.animator().alphaValue = 1
-                }
-                try? await Task.sleep(for: .milliseconds(
-                    Int(MotionTokens.Duration.quick * 1000)
-                ))
-                guard !Task.isCancelled else { return }
-                await NSAnimationContext.runAnimationGroup { context in
-                    context.duration = MotionTokens.Duration.quick
-                    context.timingFunction = CAMediaTimingFunction(name: .easeIn)
-                    haloPanel.animator().alphaValue = 0
-                }
-            }
-            guard !Task.isCancelled else { return }
-            self.removeLocateHalo()
-        }
-    }
-
-    func orderOut() {
-        orderOut(nil)
-    }
-
-    func restoreFromExpandedState() {
-        if styleMask.contains(.fullScreen) {
-            toggleFullScreen(nil)
-        } else if isZoomed {
-            performZoom(nil)
-        }
-    }
-
-    func cancelPendingStashDismissal() {
-        stashAnimationGeneration &+= 1
-        cancelFrameAnimation()
-        cancelSpaceTransition()
-        guard let pendingStashOriginalFrame else {
-            unfreezeContent()
-            alphaValue = 1
-            return
-        }
-        self.pendingStashOriginalFrame = nil
-        setFrame(pendingStashOriginalFrame, display: false)
-        unfreezeContent()
-        alphaValue = 1
-    }
-
-    private var contentContainer: PanelContentContainerView? {
-        contentView as? PanelContentContainerView
-    }
-
-    /// True while a stash animation holds the content at a fixed size.
-    var isContentFrozen: Bool {
-        contentContainer?.isContentFrozen ?? false
-    }
-
-    /// Holds the content at the size it has when the panel's frame is `frame`.
-    private func freezeContent(forFrame frame: CGRect) {
-        contentContainer?.freezeContent(at: contentRect(forFrameRect: frame).size)
-    }
-
-    private func unfreezeContent() {
-        contentContainer?.unfreezeContent()
-    }
-
-    override func setFrame(_ frame: CGRect, display: Bool, animate: Bool) {
-        setFrame(frame, display: display, animate: animate, completion: {})
-    }
-
-    func setFrame(
-        _ frame: CGRect,
-        display: Bool,
-        animate: Bool,
-        completion: @escaping @MainActor () -> Void
-    ) {
-        cancelFrameAnimation()
-        guard animate,
-            !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-            frame != self.frame
-        else {
-            setFrame(frame, display: display)
-            completion()
-            return
-        }
-
-        frameAnimationGeneration &+= 1
-        let generation = frameAnimationGeneration
-        pendingFrameAnimationCompletion = completion
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = Self.springAnimationDuration
-            context.timingFunction = Self.springTimingFunction()
-            animator().setFrame(frame, display: display)
-        } completionHandler: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self,
-                    frameAnimationGeneration == generation,
-                    let completion = pendingFrameAnimationCompletion
-                else {
-                    return
-                }
-                pendingFrameAnimationCompletion = nil
-                setFrame(frame, display: display)
-                completion()
-            }
-        }
-    }
-
-    /// Stops an in-flight frame animation where it is and always runs its
-    /// completion, so a caller is never left waiting on an animation that
-    /// ended early (for example, a programmatic-frame flag that would stay
-    /// set and make later user moves look programmatic).
-    func cancelFrameAnimation() {
-        guard let completion = pendingFrameAnimationCompletion else { return }
-        frameAnimationGeneration &+= 1
-        pendingFrameAnimationCompletion = nil
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0
-            animator().setFrame(self.frame, display: false)
-        }
-        completion()
-    }
-
-    var isAnimatingFrame: Bool {
-        pendingFrameAnimationCompletion != nil
-    }
-
-    private func removeLocateHalo() {
-        guard let locateHaloPanel else { return }
-        if childWindows?.contains(where: { $0 === locateHaloPanel }) == true {
-            removeChildWindow(locateHaloPanel)
-        }
-        locateHaloPanel.orderOut(nil)
-        self.locateHaloPanel = nil
-    }
-
-    func dismissForStash(
-        toward placement: PanelStashPlacement,
-        restoring restoreFrame: CGRect,
-        completion: @escaping @MainActor () -> Void
-    ) {
-        cancelFrameAnimation()
-        cancelSpaceTransition()
-        stashAnimationGeneration &+= 1
-        let generation = stashAnimationGeneration
-        pendingStashOriginalFrame = restoreFrame
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            pendingStashOriginalFrame = nil
-            orderOut()
-            setFrame(restoreFrame, display: false)
-            unfreezeContent()
-            completion()
-            return
-        }
-
-        // The page is about to be hidden, so don't lay it out for the shrinking frames.
-        // An interrupted restore already holds it at its full size; keep that.
-        if !isContentFrozen {
-            freezeContent(forFrame: frame)
-        }
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = PanelStashTransition.duration
-            context.timingFunction = PanelStashTransition.timingFunction()
-            animator().setFrame(
-                Self.stashAnimationTargetFrame(from: frame, toward: placement),
-                display: true
-            )
-            animator().alphaValue = 0
-        } completionHandler: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                guard stashAnimationGeneration == generation else {
-                    return
-                }
-                self.pendingStashOriginalFrame = nil
-                self.orderOut(nil)
-                self.setFrame(restoreFrame, display: false)
-                self.unfreezeContent()
-                self.alphaValue = 1
-                completion()
-            }
-        }
-    }
-}
-
-private struct LocateHaloView: View {
-    var body: some View {
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .stroke(Color.primary.opacity(0.12), lineWidth: 1)
-            .shadow(color: Color.primary.opacity(0.24), radius: 7)
-            .padding(10)
-            .accessibilityHidden(true)
     }
 }
