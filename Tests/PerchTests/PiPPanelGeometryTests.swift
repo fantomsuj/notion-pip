@@ -7,11 +7,11 @@ import XCTest
 final class PiPPanelGeometryTests: XCTestCase {
     func testMoveBurstReadsLatestFrameOnceAndCancellationDropsPendingWork() async {
         let scheduler = PanelMoveScheduler()
-        var frame = 0
+        let panel = EdgeHandleDropFramePanel(frame: .zero)
         var reads: [Int] = []
         for value in 1...100 {
-            frame = value
-            scheduler.enqueue { reads.append(frame) }
+            panel.setFrame(CGRect(x: CGFloat(value), y: 0, width: 400, height: 300), display: false)
+            scheduler.enqueue { reads.append(Int(panel.frame.origin.x)) }
         }
         await withCheckedContinuation { continuation in
             DispatchQueue.main.async { continuation.resume() }
