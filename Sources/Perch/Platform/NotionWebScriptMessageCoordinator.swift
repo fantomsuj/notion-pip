@@ -608,13 +608,19 @@ final class NotionWebScriptMessageCoordinator {
             return null;
           };
 
-          const stop = () => {
-            if (stopped) return;
-            stopped = true;
+          const pause = () => {
+            candidate = null;
             observer?.disconnect();
             observer = null;
             if (frameRequest !== null) window.cancelAnimationFrame(frameRequest);
             frameRequest = null;
+          };
+
+          const stop = () => {
+            if (stopped) return;
+            stopped = true;
+            pause();
+            document.removeEventListener('visibilitychange', updateVisibility);
             if (timeout !== null) window.clearTimeout(timeout);
             timeout = null;
             window.removeEventListener('pagehide', stop, true);
@@ -631,6 +637,7 @@ final class NotionWebScriptMessageCoordinator {
 
           const inspect = () => {
             frameRequest = null;
+            if (stopped || document.hidden) return;
             const root = visibleContentRoot();
             if (!root) {
               candidate = null;
@@ -645,15 +652,18 @@ final class NotionWebScriptMessageCoordinator {
           };
 
           const schedule = () => {
-            if (!stopped && frameRequest === null) {
+            if (!stopped && !document.hidden && frameRequest === null) {
               frameRequest = window.requestAnimationFrame(inspect);
             }
           };
 
-          const start = () => {
-            frameRequest = null;
+          // Keep the original timeout across visibility changes. A resumed
+          // document must prove the same root is visible for two fresh frames.
+          const updateVisibility = () => {
+            pause();
+            if (stopped || document.hidden) return;
             if (!document.documentElement) {
-              frameRequest = window.requestAnimationFrame(start);
+              frameRequest = window.requestAnimationFrame(updateVisibility);
               return;
             }
             observer = new MutationObserver(schedule);
@@ -670,7 +680,8 @@ final class NotionWebScriptMessageCoordinator {
             () => finish('\#(NotionUsefulContentState.timedOut.rawValue)'),
             \#(timeoutMilliseconds)
           );
-          start();
+          document.addEventListener('visibilitychange', updateVisibility);
+          updateVisibility();
         })();
         """#
     }

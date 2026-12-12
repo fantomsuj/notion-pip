@@ -1,4 +1,5 @@
 import Combine
+import Foundation
 
 /// Owns the hosting, suspension, and eviction policy for the live Notion web view.
 ///
@@ -26,7 +27,19 @@ final class NotionWebLifecycleController: ObservableObject {
     private var stateBeforeSuspension: NotionWebSessionState = .unloaded
     private var evictionIsProtected = false
 
-    init(initialState: NotionWebSessionState = .unloaded) {
+    private let idleDelay: TimeInterval
+    private let scheduleEviction: NotionWebEvictionScheduler
+    private var idleTimer: AnyCancellable?
+    private var idleGeneration: UInt = 0
+
+    init(
+        initialState: NotionWebSessionState = .unloaded,
+        idleDelay: TimeInterval = NotionWebSession.hiddenIdleEvictionDelay,
+        scheduleEviction: @escaping NotionWebEvictionScheduler =
+            NotionWebSession.scheduleOnMainActor(after:action:)
+    ) {
+        self.idleDelay = idleDelay
+        self.scheduleEviction = scheduleEviction
         state = initialState
     }
 
@@ -55,6 +68,7 @@ final class NotionWebLifecycleController: ObservableObject {
     }
 
     func panelDidShow(hasWebView: Bool, hasActivePage: Bool) -> ResumeCommand {
+        cancelIdleEviction()
         visibility = .visible
 
         guard state == .suspended else {
@@ -82,7 +96,30 @@ final class NotionWebLifecycleController: ObservableObject {
         guard hasWebView, state != .suspended else { return false }
         stateBeforeSuspension = state
         state = .suspended
+        scheduleIdleEviction()
         return true
+    }
+
+    // Only a retained, suspended renderer needs a deadline. A callback already
+    // queued before a show/hide cycle must never consume the next stash's timer.
+    private func scheduleIdleEviction() {
+        guard !isVisible, state == .suspended else { return }
+        let generation = idleGeneration
+        idleTimer = scheduleEviction(idleDelay) { [weak self] in
+            guard let self, self.idleGeneration == generation else { return }
+            self.cancelIdleEviction()
+            if self.evictionIsProtected {
+                self.scheduleIdleEviction()
+            } else {
+                self.requestEvictionIfEligible()
+            }
+        }
+    }
+
+    func cancelIdleEviction() {
+        guard idleTimer != nil else { return }
+        idleGeneration &+= 1
+        idleTimer = nil
     }
 
     func setEvictionProtected(_ isProtected: Bool) {
@@ -97,6 +134,7 @@ final class NotionWebLifecycleController: ObservableObject {
         else {
             return false
         }
+        cancelIdleEviction()
         onEvictionRequested?()
         return true
     }

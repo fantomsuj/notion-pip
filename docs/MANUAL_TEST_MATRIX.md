@@ -116,3 +116,17 @@ For storage-failure cases, never damage the real Application Support store. Firs
 | One stream already `receiving` or `ready` | Start a second agent create | Second client receives `409 stream_active`; first stream continues; only one overlay remains |  |  |  |
 | Local Agents Ready | Choose Install Agent Skill → For Claude Code, For Codex, and For Cursor in turn | Each writes the identical skill to `~/.claude/skills/stream-to-perch/SKILL.md`, `~/.codex/skills/stream-to-perch/SKILL.md`, and `~/.cursor/skills/stream-to-perch/SKILL.md` respectively, with accept_to_paste and text/markdown instructions; Settings shows the install path for the chosen agent |  |  | Compare with `agent-skills/stream-to-perch/SKILL.md` |
 | Local Agents Ready; Markdown with headings, lists, and a fenced code block | Complete a stream, click in Notion, Accept | Pasted content preserves recognizable Markdown structure Notion can convert; overlay rendered the same source before Accept |  |  | Avoid secrets in the fixture Markdown |
+
+## Stash performance comparison
+
+Compare the merged #161 build (7b558f1) and the candidate on the same Mac, display, build configuration and Notion page. Keep the diagnostics HUD closed during sampling. Record the macOS version and refresh rate. Use Instruments signposts and Activity Monitor, recording Perch and its WebContent process separately.
+
+| Trial | What to record | #161 | Candidate |
+|---|---|---|---|
+| Wait 60 seconds visible, then 60 seconds stashed | Mean CPU and ending memory footprint for each process | | |
+| Restore a warm editor 20 times by shortcut and 20 times by edge click | Median and p95 HiddenPanelWarmResume per route, reload count and cursor failures. Record ShortcutPressToUsefulContent separately for shortcuts. | | |
+| Stash during load, show before 30 seconds, then repeat after 30 seconds | Editor becomes usable on both attempts. Check for duplicate useful-content completions and unexpected reloads. | | |
+| Stash for 6 minutes, show briefly, then stash for 6 more minutes without memory pressure | No WebViewEviction at the first deadline. Leave hidden for another 5 minutes and verify one eviction and correct scroll restoration. | | |
+| Repeat 50 quick stash and restore cycles | Memory after cycles 10, 30 and 50, plus 60 seconds after the last cycle | | |
+
+HiddenPanelWarmResume starts in the session show handler and ends after attachment. To measure perceived click latency, also record input through first visible panel frame with a screen recording. Keep cold loads and pressure evictions separate from warm samples.
