@@ -129,9 +129,6 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     private var titleObservation: NSKeyValueObservation?
     private var lifecycleObservation: AnyCancellable?
     private var memoryPressureSource: DispatchSourceMemoryPressure?
-    private let hiddenIdleEvictionDelay: TimeInterval
-    private let scheduleHiddenIdleEviction: NotionWebEvictionScheduler
-    private var hiddenIdleEvictionCancellable: AnyCancellable?
     /// The page or custom URL whose renderer died while the panel was hidden.
     /// It reloads on the next show.
     private var deferredRendererRecoveryPageID: String?
@@ -395,9 +392,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
             NotionWebSession.scheduleOnMainActor(after:action:)
     ) {
         self.webView = nil
-        self.hiddenIdleEvictionDelay = hiddenIdleEvictionDelay
         self.scheduleCaptureTimeout = scheduleCaptureTimeout
-        self.scheduleHiddenIdleEviction = scheduleHiddenIdleEviction
         self.openURL = openURL
         browserLogin = NotionBrowserLoginCoordinator(
             makeSession: browserAuthenticationSessionFactory,
@@ -410,7 +405,10 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         self.popupCoordinator = popupCoordinator
             ?? NotionWebPopupCoordinator(openURL: openURL)
         self.webViewFactory = webViewFactory
-        lifecycleController = NotionWebLifecycleController()
+        lifecycleController = NotionWebLifecycleController(
+            idleDelay: hiddenIdleEvictionDelay,
+            scheduleEviction: scheduleHiddenIdleEviction
+        )
         self.pauseMedia = pauseMedia
         self.stopLoading = stopLoading
         self.interactionStateReader = interactionStateReader
@@ -442,7 +440,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
             self?.objectWillChange.send()
         }
         lifecycleController.onEvictionRequested = { [weak self] in
-            self?.evictWarmWebView(afterLifecycleDecision: true)
+            self?.tearDownEvictedWebView()
         }
         if let webView {
             configure(webView)
@@ -611,7 +609,6 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
             : nil
         captureTimeout = nil
         selectionCaptureGeneration &+= 1
-        hiddenIdleEvictionCancellable = nil
         let resumeCommand = lifecycleController.panelDidShow(
             hasWebView: webView != nil,
             hasActivePage: activePage != nil || activeCustomURL != nil
@@ -669,32 +666,11 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     }
 
     func panelDidHide() {
+        guard panelIsVisible else { return }
         popupCoordinator.close()
         finishShortcutPresentationMeasurement(outcome: .cancelled)
         lifecycleController.panelDidHide()
         captureSelectionAndSuspendIfNeeded()
-        startHiddenIdleEvictionTimer()
-    }
-
-    private func startHiddenIdleEvictionTimer() {
-        hiddenIdleEvictionCancellable = scheduleHiddenIdleEviction(
-            hiddenIdleEvictionDelay
-        ) { [weak self] in
-            self?.hiddenIdleEvictionTimerFired()
-        }
-    }
-
-    private func hiddenIdleEvictionTimerFired() {
-        hiddenIdleEvictionCancellable = nil
-        guard !panelIsVisible, webView != nil else { return }
-        // Suspending clears the typing flag, so only finish a pending suspension when
-        // nobody is typing. Typing protection blocks eviction; try again after another period.
-        if !isTypingInPage {
-            suspendWebViewIfNeeded()
-        }
-        if !lifecycleController.requestEvictionIfEligible() {
-            startHiddenIdleEvictionTimer()
-        }
     }
 
     /// Captures the active page's last URL and scroll position so a quit doesn't lose them.
@@ -975,8 +951,8 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         _ = lifecycleController.requestEvictionIfEligible()
     }
 
-    private func evictWarmWebView(afterLifecycleDecision: Bool) {
-        guard afterLifecycleDecision, let webView else { return }
+    private func tearDownEvictedWebView() {
+        guard let webView else { return }
         let evictionToken = performanceSignposter?.begin(.webViewEviction)
 
         if let activePage {
@@ -1005,6 +981,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
 
         browserLogin.cancel()
         popupCoordinator.close()
+        lifecycleController.cancelIdleEviction()
         self.webView = nil
         loadedPageID = nil
         loadedRequestURL = nil

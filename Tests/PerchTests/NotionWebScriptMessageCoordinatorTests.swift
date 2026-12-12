@@ -130,6 +130,55 @@ final class NotionWebScriptMessageCoordinatorTests: XCTestCase {
         )
     }
 
+    func testReadinessPausesWhileHiddenAndRequiresTwoFreshFrames() async throws {
+        // Control frame delivery independently of whether the test window is onscreen.
+        let probe = """
+        (() => {
+          const document = new EventTarget();
+          const window = new EventTarget();
+          const root = { isConnected: true, getBoundingClientRect: () => ({ width: 1, height: 1 }) };
+          document.documentElement = root;
+          document.querySelectorAll = () => [root];
+          window.getComputedStyle = () => ({});
+          window.crypto = { randomUUID: () => 'test' };
+          const states = [];
+          window.webkit = { messageHandlers: { perchUsefulContent: {
+            postMessage: message => states.push(message.state)
+          } } };
+          let frame, timer, observing = false;
+          window.requestAnimationFrame = fn => (frame = fn);
+          window.cancelAnimationFrame = () => frame = null;
+          window.setTimeout = fn => (timer = fn);
+          window.clearTimeout = () => timer = null;
+          class MutationObserver {
+            observe() { observing = true; }
+            disconnect() { observing = false; }
+          }
+          const hide = hidden => {
+            document.hidden = hidden;
+            document.dispatchEvent(new Event('visibilitychange'));
+          };
+          \(NotionWebScriptMessageCoordinator.usefulContentScript())
+          const deadline = timer;
+          frame();
+          hide(true);
+          if (observing || frame || !deadline) return 'still active';
+          hide(false);
+          if (!observing || timer !== deadline) return 'deadline changed';
+          frame();
+          if (states.length) return 'stale candidate';
+          frame();
+          hide(true);
+          hide(false);
+          if (observing || timer) return 'restarted';
+          return states.join(',');
+        })()
+        """
+        let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let result = try await webView.evaluateJavaScript(probe)
+        XCTAssertEqual(result as? String, "ready")
+    }
+
     func testUsefulContentScriptTimesOutAndStopsWhenNoRootAppears() async throws {
         let recorder = UsefulContentMessageRecorder()
         let configuration = WKWebViewConfiguration()

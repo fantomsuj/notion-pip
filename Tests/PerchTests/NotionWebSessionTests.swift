@@ -1551,6 +1551,50 @@ final class NotionWebSessionTests: XCTestCase {
         XCTAssertEqual(session.state, .active)
     }
 
+    func testIdleEvictionBelongsOnlyToTheCurrentStash() throws {
+        var actions: [@MainActor () -> Void] = []
+        let session = NotionWebSession(
+            loadRequest: { _, _ in },
+            scheduleHiddenIdleEviction: { _, action in
+                actions.append(action)
+                return AnyCancellable {}
+            }
+        )
+        session.panelDidHide()
+        XCTAssertTrue(actions.isEmpty)
+        session.panelDidShow()
+        session.activate(page: try makePage(id: firstPageID, title: "Roadmap"))
+        let view = try XCTUnwrap(session.webView)
+        session.webView(view, didFinish: nil)
+        session.panelDidHide()
+        session.panelDidHide()
+        XCTAssertEqual(actions.count, 1)
+        let stale = try XCTUnwrap(actions.first)
+
+        session.panelDidShow()
+        session.panelDidHide()
+        XCTAssertEqual(actions.count, 2)
+        stale()
+        XCTAssertTrue(session.webView === view)
+        try XCTUnwrap(actions.last)()
+        XCTAssertNil(session.webView)
+    }
+
+    func testPressureEvictionCancelsIdleDeadline() throws {
+        var cancellations = 0
+        let session = NotionWebSession(
+            loadRequest: { _, _ in },
+            scheduleHiddenIdleEviction: { _, _ in
+                AnyCancellable { cancellations += 1 }
+            }
+        )
+        session.activate(page: try makePage(id: firstPageID, title: "Roadmap"))
+        session.panelDidHide()
+        session.handleMemoryPressure(.critical)
+        XCTAssertNil(session.webView)
+        XCTAssertEqual(cancellations, 1)
+    }
+
     func testHiddenIdleTimerWaitsWhileTypingProtectsThePage() throws {
         var scheduledActions: [@MainActor () -> Void] = []
         let session = NotionWebSession(
