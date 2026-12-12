@@ -355,6 +355,30 @@ final class PageRepositoryTests: XCTestCase {
         XCTAssertEqual(workingSet.recentPages.map(\.pageID), [page.pageID])
     }
 
+    func testVisitAndRestorationPruningCommitTogether() async throws {
+        let saves = FailNextPageSave()
+        let repository = try PageRepository(container: makeContainer(), beforeSave: saves.check)
+        let outgoing = try page(number: 0)
+        let incoming = try page(number: 1)
+        _ = try await repository.saveRestoration(
+            try DurablePageRestoration(
+                pageID: outgoing.pageID,
+                validatingLastURL: outgoing.canonicalURL,
+                scrollX: 0,
+                scrollY: 50,
+                scrollProgress: 0.5,
+                updatedAt: Date()
+            )
+        )
+        let before = saves.count
+        _ = try await repository.recordVisit(incoming)
+        XCTAssertEqual(saves.count, before + 1)
+        let result = try await repository.workingSet()
+        XCTAssertEqual(result.activePage?.pageID, incoming.pageID)
+        XCTAssertTrue(result.restorations.isEmpty)
+        XCTAssertEqual(saves.count, before + 1)
+    }
+
     func testRestorationOutsideWorkingSetIsPruned() async throws {
         let repository = try PageRepository(container: makeContainer())
         let retained = try page(number: 0)
@@ -538,6 +562,8 @@ private final class FailNextPageSave: @unchecked Sendable {
 
     private let lock = NSLock()
     private var shouldFail = false
+    private var attempts = 0
+    var count: Int { lock.withLock { attempts } }
 
     func failNext() {
         lock.withLock { shouldFail = true }
@@ -545,6 +571,7 @@ private final class FailNextPageSave: @unchecked Sendable {
 
     func check() throws {
         try lock.withLock {
+            attempts += 1
             if shouldFail {
                 shouldFail = false
                 throw ExpectedFailure()

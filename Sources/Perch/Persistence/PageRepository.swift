@@ -50,28 +50,34 @@ actor PageRepository: NotionPageDropTitleProviding {
     }
 
     func workingSet() throws -> PageWorkingSetSnapshot {
+        try readWorkingSet().snapshot
+    }
+
+    private func readWorkingSet() throws -> (snapshot: PageWorkingSetSnapshot, history: [StoredPageSnapshot]) {
         try bootstrapActivePageIfNeeded()
-        let pins = policy.pinnedPages(from: validPinnedPages())
-        let recents = policy.recentPages(from: validRecentPages(), pinnedPages: pins)
+        let pins = policy.pinnedPages(from: try validPinnedPages())
+        let history = try validRecentPages()
+        let recents = policy.recentPages(from: history, pinnedPages: pins)
         let workingSetIDs = policy.retainedRestorationIDs(
             pinnedPages: pins,
             recentPages: recents
         )
         let restorations = try pruneAndReadRestorations(retaining: workingSetIDs)
 
-        return PageWorkingSetSnapshot(
+        let snapshot = PageWorkingSetSnapshot(
             activePage: validActivePage(),
             pinnedPages: pins,
             recentPages: recents,
             restorations: restorations
         )
+        return (snapshot, history)
     }
 
     func recentPiPPages(limit: Int) throws -> PiPRecentPagesSnapshot {
-        let workingSet = try workingSet()
+        let (workingSet, history) = try readWorkingSet()
         return PiPRecentPagesSnapshot.assemble(
             activePage: workingSet.activePage,
-            recentHistory: validRecentPages(),
+            recentHistory: history,
             restorations: workingSet.restorations,
             limit: limit,
             policy: policy
@@ -100,10 +106,7 @@ actor PageRepository: NotionPageDropTitleProviding {
         active.displayTitle = page.displayTitle
         active.updatedAt = now
 
-        let recent = try upsertRecent(page, visitedAt: now, refreshTimestamp: true)
-        try pruneRecentModels()
-        try pruneRestorationsToCurrentUnion()
-        try saveOrRollback()
+        let recent = try commitRecent(page, visitedAt: now, refreshTimestamp: true)
         return try snapshot(recent)
     }
 
@@ -113,7 +116,7 @@ actor PageRepository: NotionPageDropTitleProviding {
         let matching = models.filter { policy.canonicalID($0.stableID) == pageID }
 
         if isPinned {
-            let currentPins = policy.pinnedPages(from: validPinnedPages())
+            let currentPins = policy.pinnedPages(from: try validPinnedPages())
             guard policy.contains(currentPins, pageID: pageID)
                     || currentPins.count < policy.pinLimit else {
                 throw PageRepositoryError.pinLimitReached(maximum: policy.pinLimit)
@@ -137,20 +140,14 @@ actor PageRepository: NotionPageDropTitleProviding {
             model.canonicalURL = page.canonicalURL.absoluteString
             model.displayTitle = page.displayTitle
             model.pinnedAt = now
-            _ = try upsertRecent(page, visitedAt: now, refreshTimestamp: false)
-            try pruneRecentModels()
-            try pruneRestorationsToCurrentUnion()
-            try saveOrRollback()
+            _ = try commitRecent(page, visitedAt: now, refreshTimestamp: false)
             return try snapshot(model)
         }
 
         for model in matching {
             modelContext.delete(model)
         }
-        _ = try upsertRecent(page, visitedAt: clock.now(), refreshTimestamp: false)
-        try pruneRecentModels()
-        try pruneRestorationsToCurrentUnion()
-        try saveOrRollback()
+        _ = try commitRecent(page, visitedAt: clock.now(), refreshTimestamp: false)
         return StoredPageSnapshot(
             pageID: pageID,
             canonicalURL: page.canonicalURL,
@@ -170,7 +167,7 @@ actor PageRepository: NotionPageDropTitleProviding {
         let role = try PinnedPageRole.normalized(
             rawRole,
             for: canonicalPageID,
-            among: validPinnedPages()
+            among: try validPinnedPages()
         )
         model.role = role
         try saveOrRollback()
@@ -213,30 +210,28 @@ actor PageRepository: NotionPageDropTitleProviding {
     }
 
     func recordRecent(_ page: NotionPageReference) throws -> StoredPageSnapshot {
-        let recent = try upsertRecent(page, visitedAt: clock.now(), refreshTimestamp: true)
-        try pruneRecentModels()
-        try pruneRestorationsToCurrentUnion()
-        try saveOrRollback()
+        let recent = try commitRecent(page, visitedAt: clock.now(), refreshTimestamp: true)
         return try snapshot(recent)
     }
 
     func pinnedPages() throws -> [StoredPageSnapshot] {
-        policy.pinnedPages(from: validPinnedPages())
+        policy.pinnedPages(from: try validPinnedPages())
     }
 
     func recentPages() throws -> [StoredPageSnapshot] {
         policy.recentPages(
-            from: validRecentPages(),
-            pinnedPages: policy.pinnedPages(from: validPinnedPages())
+            from: try validRecentPages(),
+            pinnedPages: policy.pinnedPages(from: try validPinnedPages())
         )
     }
 
     func displayTitle(for pageID: String) -> String? {
         let canonicalPageID = policy.canonicalID(pageID)
-        let pinnedPages = policy.pinnedPages(from: validPinnedPages())
+        guard let pins = try? validPinnedPages(), let history = try? validRecentPages() else { return nil }
+        let pinnedPages = policy.pinnedPages(from: pins)
         let candidates = [validActivePage()].compactMap { $0 }
             + pinnedPages
-            + policy.recentPages(from: validRecentPages(), pinnedPages: pinnedPages)
+            + policy.recentPages(from: history, pinnedPages: pinnedPages)
 
         for candidate in candidates where policy.canonicalID(candidate.pageID) == canonicalPageID {
             guard let title = candidate.displayTitle?.trimmingCharacters(
@@ -251,7 +246,7 @@ actor PageRepository: NotionPageDropTitleProviding {
 
     private func bootstrapActivePageIfNeeded() throws {
         guard try modelContext.fetch(FetchDescriptor<ActivePageModel>()).isEmpty,
-              let legacyPin = policy.pinnedPages(from: validPinnedPages()).first
+              let legacyPin = policy.pinnedPages(from: try validPinnedPages()).first
         else {
             return
         }
@@ -280,11 +275,8 @@ actor PageRepository: NotionPageDropTitleProviding {
         return snapshot
     }
 
-    private func validPinnedPages() -> [StoredPageSnapshot] {
-        guard let models = try? modelContext.fetch(FetchDescriptor<PinnedPageModel>()) else {
-            logger.error("Page read failed category=pins-fetch")
-            return []
-        }
+    private func validPinnedPages() throws -> [StoredPageSnapshot] {
+        let models = try modelContext.fetch(FetchDescriptor<PinnedPageModel>())
         return models.compactMap { model in
             guard let value = snapshotIfValid(model) else {
                 logger.error("Skipped page row category=invalid-pin")
@@ -294,11 +286,8 @@ actor PageRepository: NotionPageDropTitleProviding {
         }
     }
 
-    private func validRecentPages() -> [StoredPageSnapshot] {
-        guard let models = try? modelContext.fetch(FetchDescriptor<RecentPageModel>()) else {
-            logger.error("Page read failed category=recents-fetch")
-            return []
-        }
+    private func validRecentPages() throws -> [StoredPageSnapshot] {
+        let models = try modelContext.fetch(FetchDescriptor<RecentPageModel>())
         return models.compactMap { model in
             guard let value = snapshotIfValid(model) else {
                 logger.error("Skipped page row category=invalid-recent")
@@ -308,11 +297,16 @@ actor PageRepository: NotionPageDropTitleProviding {
         }
     }
 
-    private func upsertRecent(
+    private func commitRecent(
         _ page: NotionPageReference,
         visitedAt: Date,
         refreshTimestamp: Bool
     ) throws -> RecentPageModel {
+        // The active or pinned row may already be staged when a fetch fails.
+        var committed = false
+        defer {
+            if !committed { modelContext.rollback() }
+        }
         let pageID = policy.canonicalID(page.pageID)
         let models = try modelContext.fetch(FetchDescriptor<RecentPageModel>())
         let matching = models.filter { policy.canonicalID($0.stableID) == pageID }
@@ -323,6 +317,8 @@ actor PageRepository: NotionPageDropTitleProviding {
                 displayTitle: page.displayTitle,
                 visitedAt: visitedAt
             )
+        // Replace all aliases with the upserted row before deleting duplicates.
+        let history = models.filter { policy.canonicalID($0.stableID) != pageID } + [model]
         if model.modelContext == nil {
             modelContext.insert(model)
         }
@@ -335,12 +331,15 @@ actor PageRepository: NotionPageDropTitleProviding {
         if refreshTimestamp || matching.isEmpty {
             model.visitedAt = visitedAt
         }
+        try pruneHistory(history)
+        try beforeSave()
+        try modelContext.save()
+        committed = true
         return model
     }
 
-    private func pruneRecentModels() throws {
-        let models = try modelContext.fetch(FetchDescriptor<RecentPageModel>())
-        let pins = policy.pinnedPages(from: validPinnedPages())
+    private func pruneHistory(_ models: [RecentPageModel]) throws {
+        let pins = policy.pinnedPages(from: try validPinnedPages())
         let pinnedIDs = policy.retainedRestorationIDs(pinnedPages: pins, recentPages: [])
         let sortedUnpinned = models
             .filter { !pinnedIDs.contains(policy.canonicalID($0.stableID)) }
@@ -351,18 +350,17 @@ actor PageRepository: NotionPageDropTitleProviding {
         for model in sortedUnpinned.dropFirst(policy.recentLimit) {
             modelContext.delete(model)
         }
-    }
-
-    private func pruneRestorationsToCurrentUnion() throws {
-        let pins = policy.pinnedPages(from: validPinnedPages())
-        let recents = policy.recentPages(from: validRecentPages(), pinnedPages: pins)
+        let retained = sortedUnpinned.prefix(policy.recentLimit).compactMap { snapshotIfValid($0) }
+        let recents = policy.recentPages(from: retained, pinnedPages: pins)
         _ = try pruneAndReadRestorations(
-            retaining: policy.retainedRestorationIDs(pinnedPages: pins, recentPages: recents)
+            retaining: policy.retainedRestorationIDs(pinnedPages: pins, recentPages: recents),
+            saveChanges: false
         )
     }
 
     private func pruneAndReadRestorations(
-        retaining pageIDs: Set<String>
+        retaining pageIDs: Set<String>,
+        saveChanges: Bool = true
     ) throws -> [DurablePageRestoration] {
         let models = try modelContext.fetch(FetchDescriptor<PageRestorationModel>())
         var values: [DurablePageRestoration] = []
@@ -382,7 +380,7 @@ actor PageRepository: NotionPageDropTitleProviding {
             }
             values.append(value)
         }
-        if changed {
+        if changed && saveChanges {
             try saveOrRollback()
         }
         return values.sorted {

@@ -128,7 +128,9 @@ final class AgentStreamController: ObservableObject {
     static let successReceiptDuration: Duration = .milliseconds(900)
 
     @Published private(set) var snapshot: AgentStreamSnapshot?
-    @Published private(set) var overlayPresentation: AgentStreamOverlayPresentation = .hidden
+    var overlayPresentation: AgentStreamOverlayPresentation {
+        .from(snapshot: snapshot)
+    }
 
     private weak var target: (any AgentStreamTarget)?
     private let notifier: any AgentStreamNotifying
@@ -227,7 +229,6 @@ final class AgentStreamController: ObservableObject {
             showsOverlay: true
         )
         publish(created)
-        touch()
         return AgentStreamCreateResult(snapshot: created, limits: limits)
     }
 
@@ -274,7 +275,6 @@ final class AgentStreamController: ObservableObject {
             showsOverlay: true
         )
         publish(current)
-        touch()
         return current
     }
 
@@ -309,7 +309,6 @@ final class AgentStreamController: ObservableObject {
             showsOverlay: true
         )
         publish(current)
-        touch()
         notifier.notifyStreamReady(label: current.label, streamID: current.id)
         return current
     }
@@ -378,7 +377,6 @@ final class AgentStreamController: ObservableObject {
                 showsOverlay: true
             )
         )
-        touch()
 
         target.rememberCurrentEditorCursor { [weak self] remembered in
             guard let self,
@@ -448,28 +446,10 @@ final class AgentStreamController: ObservableObject {
         cancelPendingSuccessReceipt()
         cancelScheduledExpiry()
         notifier.clearStreamNotifications()
-        if let current = snapshot, current.phase == .receiving || current.phase == .ready {
-            publish(
-                AgentStreamSnapshot(
-                    id: current.id,
-                    label: current.label,
-                    client: current.client,
-                    contentType: current.contentType,
-                    phase: .cancelled,
-                    assembledText: "",
-                    nextSequence: current.nextSequence,
-                    opaquePageID: current.opaquePageID,
-                    errorMessage: nil,
-                    canAccept: false,
-                    showsOverlay: false
-                )
-            )
-        }
         assembledBuffer = ""
         lastAcceptedSequence = -1
         lastActivityAt = nil
         snapshot = nil
-        overlayPresentation = .hidden
     }
 
     // MARK: - Private
@@ -496,7 +476,6 @@ final class AgentStreamController: ObservableObject {
         assembledBuffer = ""
         lastAcceptedSequence = -1
         publish(cancelled)
-        touch()
         return cancelled
     }
 
@@ -517,7 +496,6 @@ final class AgentStreamController: ObservableObject {
             showsOverlay: true
         )
         publish(inserted)
-        touch()
         cancelSuccessReceipt = receiptScheduler(Self.successReceiptDuration) {
             [weak self] in
             guard let self,
@@ -547,7 +525,6 @@ final class AgentStreamController: ObservableObject {
             showsOverlay: true
         )
         publish(failed)
-        touch()
     }
 
     private func clearOverlayAndBuffer(retainingMetadata current: AgentStreamSnapshot) {
@@ -573,16 +550,9 @@ final class AgentStreamController: ObservableObject {
     }
 
     private func publish(_ snapshot: AgentStreamSnapshot) {
-        self.snapshot = snapshot
-        overlayPresentation = .from(snapshot: snapshot)
-        scheduleExpiryIfNeeded(for: snapshot)
-    }
-
-    private func touch() {
         lastActivityAt = clock()
-        if let snapshot {
-            scheduleExpiryIfNeeded(for: snapshot)
-        }
+        self.snapshot = snapshot
+        scheduleExpiryIfNeeded(for: snapshot)
     }
 
     private func scheduleExpiryIfNeeded(for snapshot: AgentStreamSnapshot) {
@@ -632,7 +602,6 @@ final class AgentStreamController: ObservableObject {
             if force || elapsed >= limits.terminalRetention.timeInterval {
                 cancelScheduledExpiry()
                 snapshot = nil
-                overlayPresentation = .hidden
                 self.lastActivityAt = nil
             }
         case .inserting:
@@ -659,7 +628,6 @@ final class AgentStreamController: ObservableObject {
         )
         assembledBuffer = ""
         notifier.clearStreamNotifications()
-        touch()
     }
 
     private func normalizedLabel(_ label: String?, fallbackClient: String) -> String {

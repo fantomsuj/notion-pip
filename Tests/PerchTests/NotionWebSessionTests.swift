@@ -999,6 +999,46 @@ final class NotionWebSessionTests: XCTestCase {
         }
     }
 
+    func testStalledSelectionCaptureSuspendsAndIgnoresLateResult() throws {
+        var captureCompletion: (@MainActor (Result<Any?, Error>) -> Void)?
+        var evaluations: [NotionEditorSelectionEvaluation] = []
+        var timeout: (@MainActor () -> Void)?
+        let page = try makePage(id: firstPageID, title: "Roadmap")
+        let webView = WKWebView()
+        webView.load(URLRequest(url: page.canonicalURL))
+        let session = NotionWebSession(
+            webView: webView,
+            loadRequest: { _, _ in },
+            selectionEvaluator: { _, evaluation, completion in
+                evaluations.append(evaluation)
+                if case .capture = evaluation {
+                    captureCompletion = completion
+                } else {
+                    completion(.success(true))
+                }
+            },
+            scheduleCaptureTimeout: { _, action in
+                timeout = action
+                return AnyCancellable {}
+            },
+            scheduleAfterAttachment: { $0() }
+        )
+        session.activate(page: page)
+        let navigationDelegate = try XCTUnwrap(session as WKNavigationDelegate)
+        navigationDelegate.webView?(webView, didFinish: nil)
+
+        session.panelDidHide()
+        let fire = try XCTUnwrap(timeout)
+        fire()
+        XCTAssertEqual(session.state, .suspended)
+        captureCompletion?(.success(validSelectionSnapshotValue()))
+        session.panelDidShow()
+
+        XCTAssertEqual(session.state, .active)
+        XCTAssertTrue(session.webView === webView)
+        XCTAssertEqual(evaluations, [.capture])
+    }
+
     func testShowingPanelBeforeCaptureCompletesPreventsLateSuspensionAndRestore() throws {
         var captureCompletion: (@MainActor (Result<Any?, Error>) -> Void)?
         var evaluations: [NotionEditorSelectionEvaluation] = []
