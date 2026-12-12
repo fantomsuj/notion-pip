@@ -103,12 +103,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     private(set) var isCreatingNewPage = false
     static let newPageURL = URL(string: "https://www.notion.so/new")!
     private let openURL: @MainActor (URL) -> Void
-    private let browserAuthenticationSessionFactory:
-        NotionBrowserAuthenticationSessionFactory
-    private let browserLoginPresentationAnchor: @MainActor (WKWebView) -> NSWindow?
-    private let browserLoginCurrentURL: @MainActor (WKWebView) -> URL?
-    private let browserHandoffRedeemer: NotionBrowserHandoffRedeemer
-    private let scheduleBrowserLoginTimeout: NotionWebEvictionScheduler
+    private let browserLogin: NotionBrowserLoginCoordinator
     private let loadRequest: NotionWebRequestLoader
     private let webViewFactory: NotionWebViewFactory
     private let lifecycleController: NotionWebLifecycleController
@@ -165,13 +160,6 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         token: PerformanceIntervalToken?,
         retention: WebViewRetention
     )?
-    private var browserAuthenticationSession:
-        (any NotionBrowserAuthenticationSession)?
-    private var browserLoginAttemptGeneration: UInt = 0
-    private var browserLoginPageID: String?
-    private var browserLoginRestoringPageID: String?
-    private var browserLoginTimeoutCancellable: AnyCancellable?
-    private var browserHandoffRedemptionCancellable: AnyCancellable?
     var onRestorationCaptured: (@MainActor (DurablePageRestoration) -> Void)?
     private let scheduleCaptureTimeout: NotionWebEvictionScheduler
     private var captureTimeout: AnyCancellable?
@@ -325,16 +313,8 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
                 completion: completion
             )
         },
-        scheduleBrowserLoginTimeout: @escaping NotionWebEvictionScheduler = {
-            interval,
-            action in
-            let task = Task { @MainActor in
-                try? await Task.sleep(for: .seconds(interval))
-                guard !Task.isCancelled else { return }
-                action()
-            }
-            return AnyCancellable { task.cancel() }
-        },
+        scheduleBrowserLoginTimeout: @escaping NotionWebEvictionScheduler =
+            NotionWebSession.scheduleOnMainActor(after:action:),
         loadRequest: @escaping NotionWebRequestLoader = { webView, request in
             webView.load(request)
         },
@@ -419,11 +399,13 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         self.scheduleCaptureTimeout = scheduleCaptureTimeout
         self.scheduleHiddenIdleEviction = scheduleHiddenIdleEviction
         self.openURL = openURL
-        self.browserAuthenticationSessionFactory = browserAuthenticationSessionFactory
-        self.browserLoginPresentationAnchor = browserLoginPresentationAnchor
-        self.browserLoginCurrentURL = browserLoginCurrentURL
-        self.browserHandoffRedeemer = browserHandoffRedeemer
-        self.scheduleBrowserLoginTimeout = scheduleBrowserLoginTimeout
+        browserLogin = NotionBrowserLoginCoordinator(
+            makeSession: browserAuthenticationSessionFactory,
+            presentationAnchor: browserLoginPresentationAnchor,
+            currentURL: browserLoginCurrentURL,
+            redeem: browserHandoffRedeemer,
+            scheduleTimeout: scheduleBrowserLoginTimeout
+        )
         self.loadRequest = loadRequest
         self.popupCoordinator = popupCoordinator
             ?? NotionWebPopupCoordinator(openURL: openURL)
@@ -447,6 +429,14 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         )
         self.performanceSignposter = performanceSignposter
         super.init()
+        browserLogin.onStateChange = { [weak self] state in
+            self?.browserLoginState = state
+        }
+        browserLogin.onRestore = { [weak self] page in
+            self?.load(page.canonicalURL, pageID: page.pageID)
+        }
+        browserLogin.currentPage = { [weak self] in self?.activePage }
+        browserLogin.currentView = { [weak self] in self?.webView }
         scriptMessageCoordinator.delegate = self
         lifecycleObservation = lifecycleController.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -544,7 +534,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         }
 
         if let outgoingPage = activePage, let webView {
-            cancelBrowserLogin(resetState: true)
+            browserLogin.cancel()
             invalidateEditorSelection()
             if outgoingPage.pageID == page.pageID {
                 pageStateRestoration.discardCachedState(for: page.pageID)
@@ -567,7 +557,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     }
 
     func reloadPinnedPage(_ page: NotionPageReference) {
-        cancelBrowserLogin(resetState: true)
+        browserLogin.cancel()
         invalidateEditorSelection()
         activeCustomURL = nil
         activePage = page
@@ -579,7 +569,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
 
     func activate(customURL: CustomPinnedURL) {
         isCreatingNewPage = false
-        cancelBrowserLogin(resetState: true)
+        browserLogin.cancel()
         invalidateEditorSelection()
         if let outgoingPage = activePage, let webView {
             releaseOutgoingPage(outgoingPage, from: webView, capturingState: true)
@@ -598,7 +588,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     }
 
     func reloadCustomPinnedURL(_ url: CustomPinnedURL) {
-        cancelBrowserLogin(resetState: true)
+        browserLogin.cancel()
         invalidateEditorSelection()
         activePage = nil
         activeCustomURL = url
@@ -808,7 +798,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
             return
         }
 
-        cancelBrowserLogin(resetState: true)
+        browserLogin.cancel()
         invalidateEditorSelection()
         webContentRecoveryState = .ready
         revealTopControls()
@@ -838,242 +828,19 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     }
 
     func continueLoginInBrowser() {
-        guard browserLoginState == .loginRequired || isBrowserLoginFailure,
-              let webView,
-              NotionBrowserHandoffRoute.isLoginURL(browserLoginCurrentURL(webView)),
-              let anchor = browserLoginPresentationAnchor(webView),
-              let pageID = activePage?.pageID
-        else {
-            if browserLoginState != .openingBrowser, browserLoginState != .redeeming {
-                browserLoginState = .failed(
-                    "Browser sign-in could not open. Continue with email or SSO below."
-                )
-            }
-            return
-        }
-
-        browserLoginAttemptGeneration &+= 1
-        let generation = browserLoginAttemptGeneration
-        browserLoginPageID = pageID
-        browserLoginRestoringPageID = nil
-        browserLoginState = .openingBrowser
-        let authenticationSession = browserAuthenticationSessionFactory(
-            NotionBrowserHandoffRoute.startURL,
-            NotionBrowserHandoffRoute.callbackScheme,
-            anchor
-        ) { [weak self] result in
-            Task { @MainActor [weak self] in
-                self?.completeBrowserAuthentication(
-                    result,
-                    generation: generation,
-                    pageID: pageID
-                )
-            }
-        }
-        browserAuthenticationSession = authenticationSession
-        guard authenticationSession.start() else {
-            browserAuthenticationSession = nil
-            browserLoginState = .failed(
-                "Browser sign-in could not open. Continue with email or SSO below."
-            )
-            return
-        }
+        browserLogin.start()
     }
 
     func performBrowserLoginAction() {
-        switch browserLoginState {
-        case .restorationFailed:
-            guard let activePage else { return }
-            cancelBrowserLogin(resetState: true)
-            load(activePage.canonicalURL, pageID: activePage.pageID)
-        case .loginRequired, .failed:
-            continueLoginInBrowser()
-        case .idle, .openingBrowser, .redeeming:
-            break
-        }
+        browserLogin.performAction()
     }
 
     func browserLoginRouteDidChange(to url: URL?) {
-        guard NotionBrowserHandoffRoute.isLoginURL(url) else {
-            if browserLoginRestoringPageID == nil, browserLoginState != .idle {
-                cancelBrowserLogin(resetState: true)
-            }
-            return
-        }
-
-        switch browserLoginState {
-        case .openingBrowser, .redeeming, .failed, .restorationFailed:
-            break
-        case .idle, .loginRequired:
-            browserLoginState = .loginRequired
-        }
-    }
-
-    private var isBrowserLoginFailure: Bool {
-        if case .failed = browserLoginState {
-            return true
-        }
-        return false
-    }
-
-    private func completeBrowserAuthentication(
-        _ result: NotionBrowserAuthenticationResult,
-        generation: UInt,
-        pageID: String
-    ) {
-        guard generation == browserLoginAttemptGeneration,
-              browserLoginPageID == pageID,
-              activePage?.pageID == pageID,
-              browserLoginState == .openingBrowser
-        else {
-            return
-        }
-        browserAuthenticationSession = nil
-
-        switch result {
-        case .cancelled:
-            browserLoginState = .loginRequired
-        case .failed:
-            failBrowserLogin(
-                "Browser sign-in did not finish. Continue with email or SSO below."
-            )
-        case let .callback(callbackURL):
-            guard let code = NotionBrowserHandoffRoute.code(from: callbackURL),
-                  let webView,
-                  isCurrent(webView),
-                  NotionBrowserHandoffRoute.isLoginURL(browserLoginCurrentURL(webView))
-            else {
-                failBrowserLogin(
-                    "Notion returned an invalid sign-in handoff. Continue with email or SSO below."
-                )
-                return
-            }
-            redeemBrowserHandoff(
-                code,
-                in: webView,
-                generation: generation,
-                pageID: pageID
-            )
-        }
-    }
-
-    private func redeemBrowserHandoff(
-        _ code: String,
-        in webView: WKWebView,
-        generation: UInt,
-        pageID: String
-    ) {
-        browserLoginState = .redeeming
-        browserLoginTimeoutCancellable = scheduleBrowserLoginTimeout(15) {
-            [weak self, weak webView] in
-            guard let self,
-                  let webView,
-                  self.browserLoginState == .redeeming
-            else {
-                return
-            }
-            if NotionBrowserHandoffRoute.isLoginURL(
-                self.browserLoginCurrentURL(webView)
-            ) {
-                self.failBrowserLogin(
-                    "Notion did not finish browser sign-in. Continue with email or SSO below."
-                )
-            } else {
-                self.failBrowserLoginRestoration(
-                    "Notion signed in, but the saved page did not finish loading."
-                )
-            }
-        }
-        let redemptionCancellable = browserHandoffRedeemer(
-            webView,
-            code
-        ) { [weak self, weak webView] result in
-            guard let self,
-                  let webView,
-                  generation == self.browserLoginAttemptGeneration,
-                  self.browserLoginPageID == pageID,
-                  self.activePage?.pageID == pageID,
-                  self.isCurrent(webView),
-                  self.browserLoginState == .redeeming,
-                  NotionBrowserHandoffRoute.isLoginURL(
-                    self.browserLoginCurrentURL(webView)
-                  )
-            else {
-                return
-            }
-            self.browserHandoffRedemptionCancellable = nil
-
-            guard case .success(true) = result, let activePage = self.activePage else {
-                self.failBrowserLogin(
-                    "Browser sign-in is unavailable. Continue with email or SSO below."
-                )
-                return
-            }
-
-            self.browserLoginRestoringPageID = pageID
-            self.load(activePage.canonicalURL, pageID: pageID)
-        }
-        guard browserLoginState == .redeeming else {
-            redemptionCancellable.cancel()
-            return
-        }
-        browserHandoffRedemptionCancellable = redemptionCancellable
+        browserLogin.routeDidChange(to: url)
     }
 
     func finishBrowserLoginRestorationIfNeeded(at url: URL?) {
-        guard let pageID = browserLoginRestoringPageID,
-              let url
-        else {
-            return
-        }
-        guard let restoredPage = try? NotionPageReference(validating: url),
-              restoredPage.pageID == pageID
-        else {
-            if NotionBrowserHandoffRoute.isLoginURL(url) {
-                failBrowserLogin(
-                    "Notion did not accept browser sign-in. Continue with email or SSO below."
-                )
-            }
-            return
-        }
-        browserLoginTimeoutCancellable?.cancel()
-        browserLoginTimeoutCancellable = nil
-        browserLoginState = .idle
-        browserLoginPageID = nil
-        browserLoginRestoringPageID = nil
-    }
-
-    private func cancelBrowserLogin(resetState: Bool) {
-        browserLoginAttemptGeneration &+= 1
-        browserAuthenticationSession?.cancel()
-        browserAuthenticationSession = nil
-        browserHandoffRedemptionCancellable?.cancel()
-        browserHandoffRedemptionCancellable = nil
-        browserLoginTimeoutCancellable?.cancel()
-        browserLoginTimeoutCancellable = nil
-        browserLoginPageID = nil
-        browserLoginRestoringPageID = nil
-        if resetState {
-            browserLoginState = .idle
-        }
-    }
-
-    private func failBrowserLogin(_ message: String) {
-        browserHandoffRedemptionCancellable?.cancel()
-        browserHandoffRedemptionCancellable = nil
-        browserLoginTimeoutCancellable?.cancel()
-        browserLoginTimeoutCancellable = nil
-        browserLoginRestoringPageID = nil
-        browserLoginState = .failed(message)
-    }
-
-    private func failBrowserLoginRestoration(_ message: String) {
-        browserHandoffRedemptionCancellable?.cancel()
-        browserHandoffRedemptionCancellable = nil
-        browserLoginTimeoutCancellable?.cancel()
-        browserLoginTimeoutCancellable = nil
-        browserLoginRestoringPageID = nil
-        browserLoginState = .restorationFailed(message)
+        browserLogin.finishRestoration(at: url)
     }
 
     func handleEditorActivity(_ activity: NotionEditorActivity) {
@@ -1236,6 +1003,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         finishNavigationRequestMeasurement(outcome: .cancelled)
         finishUsefulContentMeasurements(outcome: .cancelled)
 
+        browserLogin.cancel()
         popupCoordinator.close()
         self.webView = nil
         loadedPageID = nil
@@ -1770,11 +1538,7 @@ extension NotionWebSession: WKNavigationDelegate {
         }
         markWebContentRecoveryFailedIfNeeded()
         isCreatingNewPage = false
-        if browserLoginRestoringPageID != nil {
-            failBrowserLoginRestoration(
-                "Notion signed in, but the saved page did not reload."
-            )
-        }
+        browserLogin.restorationFailed()
         revealTopControls()
         invalidateEditorSelection()
         publishNavigationState(navigationFailureState(for: error))
@@ -1808,11 +1572,7 @@ extension NotionWebSession: WKNavigationDelegate {
         }
         markWebContentRecoveryFailedIfNeeded()
         isCreatingNewPage = false
-        if browserLoginRestoringPageID != nil {
-            failBrowserLoginRestoration(
-                "Notion signed in, but the saved page did not reload."
-            )
-        }
+        browserLogin.restorationFailed()
         revealTopControls()
         invalidateEditorSelection()
         publishNavigationState(navigationFailureState(for: error))
@@ -1861,6 +1621,7 @@ extension NotionWebSession: WKNavigationDelegate {
         #if PERCH_DEVELOPER
         DeveloperDiagnosticsLog.shared.recordRendererTermination()
         #endif
+        browserLogin.cancel()
         popupCoordinator.close()
         finishNavigationRequestMeasurement(outcome: .failure)
         finishUsefulContentMeasurements(outcome: .failure)

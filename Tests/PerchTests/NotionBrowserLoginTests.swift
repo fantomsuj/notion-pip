@@ -430,6 +430,78 @@ final class NotionBrowserLoginSessionTests: XCTestCase {
         XCTAssertEqual(session.browserLoginState, .redeeming)
     }
 
+    func testRetryIgnoresPreviousTimeoutAndRestoresOnlyOnce() async throws {
+        let anchor = NSWindow()
+        let login = try XCTUnwrap(URL(string: "https://app.notion.com/login"))
+        let callback = try XCTUnwrap(
+            URL(string: "notion://app.notion.com/desktopwithbrowserlogincallback?code=retry")
+        )
+        let page = try makePage(id: firstPageID, title: "Roadmap")
+        var authenticate: (@Sendable (NotionBrowserAuthenticationResult) -> Void)?
+        var timeouts: [@MainActor () -> Void] = []
+        var completions: [@MainActor (Result<Bool, Error>) -> Void] = []
+        var loads = 0
+        let session = NotionWebSession(
+            browserAuthenticationSessionFactory: { _, _, _, completion in
+                authenticate = completion
+                return FakeBrowserAuthenticationSession()
+            },
+            browserLoginPresentationAnchor: { _ in anchor },
+            browserLoginCurrentURL: { _ in login },
+            browserHandoffRedeemer: { _, _, completion in
+                completions.append(completion)
+                return AnyCancellable {}
+            },
+            scheduleBrowserLoginTimeout: { _, action in
+                timeouts.append(action)
+                return AnyCancellable {}
+            },
+            loadRequest: { _, _ in loads += 1 }
+        )
+        session.activate(page: page)
+        session.browserLoginRouteDidChange(to: login)
+        for attempt in 1...2 {
+            session.continueLoginInBrowser()
+            authenticate?(.callback(callback))
+            for _ in 0..<20 where completions.count < attempt { await Task.yield() }
+            XCTAssertEqual(session.browserLoginState, .redeeming)
+            if attempt == 1 {
+                let first = try XCTUnwrap(completions.first)
+                first(.success(false))
+            }
+        }
+        XCTAssertEqual(timeouts.count, 2)
+        XCTAssertEqual(completions.count, 2)
+        let staleTimeout = try XCTUnwrap(timeouts.first)
+        staleTimeout()
+        XCTAssertEqual(session.browserLoginState, .redeeming)
+        let complete = try XCTUnwrap(completions.last)
+        complete(.success(true))
+        complete(.success(true))
+        XCTAssertEqual(loads, 2)
+        session.finishBrowserLoginRestorationIfNeeded(at: page.canonicalURL)
+        XCTAssertEqual(session.browserLoginState, .idle)
+    }
+
+    func testRendererTerminationCancelsBrowserAttempt() throws {
+        let authentication = FakeBrowserAuthenticationSession()
+        let anchor = NSWindow()
+        let login = try XCTUnwrap(URL(string: "https://app.notion.com/login"))
+        let session = NotionWebSession(
+            browserAuthenticationSessionFactory: { _, _, _, _ in authentication },
+            browserLoginPresentationAnchor: { _ in anchor },
+            browserLoginCurrentURL: { _ in login },
+            loadRequest: { _, _ in }
+        )
+        session.activate(page: try makePage(id: firstPageID, title: "Roadmap"))
+        session.browserLoginRouteDidChange(to: login)
+        session.continueLoginInBrowser()
+        XCTAssertEqual(session.browserLoginState, .openingBrowser)
+        session.webViewWebContentProcessDidTerminate(try XCTUnwrap(session.webView))
+        XCTAssertEqual(authentication.cancelCount, 1)
+        XCTAssertEqual(session.browserLoginState, .idle)
+    }
+
     func testLeavingLoginRouteCancelsDispatchedRedemption() async throws {
         var authenticationCompletion:
             (@Sendable (NotionBrowserAuthenticationResult) -> Void)?
