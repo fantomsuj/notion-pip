@@ -483,10 +483,7 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
     func showCurrentPage() -> Bool {
         guard hasPinnedDestination else { return false }
         let measurement = beginFirstPresentation()
-        cancelPendingStashDismissal()
-        prepareInitialFrameIfNeeded()
-        restoreCommittedPanelFrame()
-        presentPanel()
+        presentCurrentPanelImmediately()
         endFirstPresentation(measurement)
         notifyPanelDidShow()
         logger.notice("Existing panel show requested")
@@ -508,10 +505,7 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
             retention: retention
         )
         let firstPresentationMeasurement = beginFirstPresentation()
-        cancelPendingStashDismissal()
-        prepareInitialFrameIfNeeded()
-        restoreCommittedPanelFrame()
-        presentPanel(animateFromStash: false)
+        presentCurrentPanelImmediately()
         panel.pulseLocateHalo()
         measurement.signposter.end(
             measurement.requestToken,
@@ -764,18 +758,18 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
 
     func restoreFromStash() {
         onExternalPresentationAction?()
-        guard hasPinnedDestination else {
+        if !showCurrentPage() {
             dismissStashHandle()
-            return
         }
-        let measurement = beginFirstPresentation()
+    }
+
+    // A click, menu restore, and shortcut should reveal the same live page
+    // at full opacity. Pull gestures still control their own reveal progress.
+    private func presentCurrentPanelImmediately() {
         cancelPendingStashDismissal()
         prepareInitialFrameIfNeeded()
         restoreCommittedPanelFrame()
-        presentPanel()
-        endFirstPresentation(measurement)
-        notifyPanelDidShow()
-        logger.notice("Panel restored from screen edge")
+        presentPanel(animateFromStash: false)
     }
 
     func reclampPanelFrame(visibleFrames: [CGRect]) {
