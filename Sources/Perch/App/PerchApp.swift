@@ -87,6 +87,7 @@ private final class AppComposition {
     private let panelSizeController: PanelSizeController
     private let panelPositionController: PanelPositionController
     private let webSession: NotionWebSession
+    private let webKitCacheMaintenance = WebKitCacheMaintenance()
     private let allowsBackgroundLaunchPrewarm: @MainActor () -> Bool
     private let agentStreamingService: AgentStreamingService
     private let agentStreamNotificationDelegate: AgentStreamNotificationDelegate
@@ -95,19 +96,32 @@ private final class AppComposition {
     private var didFinishLaunching = false
     private var pendingStashedLaunchPrewarm = false
     private var launchPrewarmTask: Task<Void, Never>?
+    private var cacheMaintenanceTask: Task<Void, Never>?
     #if PERCH_DEVELOPER
     let developerTools: DeveloperToolsController
     #endif
 
     func applicationDidFinishLaunching() {
         didFinishLaunching = true
+        NotionContentBlockerController.shared.precompile()
         updaterController.start()
         agentStreamingService.startIfPreferred()
         startupRecoveryCoordinator.applicationDidFinishLaunching()
         scheduleStashedLaunchPrewarmIfReady()
+        scheduleWebKitCacheMaintenance()
         #if PERCH_DEVELOPER
         developerTools.showHUDIfRequestedAtLaunch()
         #endif
+    }
+
+    private func scheduleWebKitCacheMaintenance() {
+        cacheMaintenanceTask?.cancel()
+        cacheMaintenanceTask = Task(priority: .utility) { @MainActor [weak self] in
+            // Keep ColdLaunchToReady clear before checking disk cache growth.
+            await Task.yield()
+            guard !Task.isCancelled, let self else { return }
+            _ = await self.webKitCacheMaintenance.runIfNeeded()
+        }
     }
 
     private func markStashedLaunchRestored() {
@@ -137,6 +151,8 @@ private final class AppComposition {
         pendingStashedLaunchPrewarm = false
         launchPrewarmTask?.cancel()
         launchPrewarmTask = nil
+        cacheMaintenanceTask?.cancel()
+        cacheMaintenanceTask = nil
         await saveActivePageRestoration()
         await webSession.captureActivePageSnapshotForTermination()
         await agentStreamingService.prepareForTermination()
