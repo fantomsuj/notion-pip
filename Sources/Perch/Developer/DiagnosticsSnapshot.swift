@@ -27,6 +27,8 @@ struct DiagnosticsSnapshot {
     var recentEvents: [DeveloperDiagnosticsLog.Event]
     var perchKeyDelay = DeveloperDiagnosticsLog.KeyDelayStats()
     var pageKeyDelay = DeveloperDiagnosticsLog.KeyDelayStats()
+    var perchKeyDelayPercentiles: DeveloperDiagnosticsLog.KeyDelayPercentiles?
+    var pageKeyDelayPercentiles: DeveloperDiagnosticsLog.KeyDelayPercentiles?
 
     /// Plain text for the clipboard, so a report can be pasted into an issue
     /// or a chat. It holds no page titles or URLs; page IDs are shortened.
@@ -55,8 +57,12 @@ struct DiagnosticsSnapshot {
                 + "nav failures \(counters.navigationFailures)"
         )
         lines.append("")
-        lines.append("Key delay, waiting on Perch: \(Self.describe(perchKeyDelay))")
-        lines.append("Key delay, Notion page: \(Self.describe(pageKeyDelay))")
+        lines.append(
+            "Key delay, waiting on Perch: \(Self.describe(perchKeyDelay, percentiles: perchKeyDelayPercentiles, budgetMilliseconds: DeveloperDiagnosticsLog.perchKeyDelayBudget.diagnosticsMilliseconds))"
+        )
+        lines.append(
+            "Key delay, Notion page: \(Self.describe(pageKeyDelay, percentiles: pageKeyDelayPercentiles))"
+        )
         lines.append("")
         lines.append("Latest timings:")
         if latestIntervals.isEmpty {
@@ -93,6 +99,24 @@ struct DiagnosticsSnapshot {
         return "last \(last.diagnosticsMilliseconds) ms, "
             + "worst \(stats.worst.diagnosticsMilliseconds) ms, "
             + "slow \(stats.slowCount) of \(stats.count)"
+    }
+
+    static func describe(
+        _ stats: DeveloperDiagnosticsLog.KeyDelayStats,
+        percentiles: DeveloperDiagnosticsLog.KeyDelayPercentiles?,
+        budgetMilliseconds: Int? = nil
+    ) -> String {
+        guard stats.last != nil else { return "no keys yet" }
+        var summary = describe(stats)
+        if let percentiles {
+            let p50 = String(format: "%.1f", percentiles.p50.diagnosticsFractionalMilliseconds)
+            let p95 = String(format: "%.1f", percentiles.p95.diagnosticsFractionalMilliseconds)
+            summary += " (p50 \(p50) ms, p95 \(p95) ms)"
+        }
+        if let budgetMilliseconds {
+            summary += ", >=\(budgetMilliseconds) ms \(stats.overBudgetCount)/\(stats.count)"
+        }
+        return summary
     }
 
     static func describe(_ state: NotionWebSessionState) -> String {

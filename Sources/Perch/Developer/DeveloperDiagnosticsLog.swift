@@ -29,8 +29,14 @@ final class DeveloperDiagnosticsLog: ObservableObject {
     struct KeyDelayStats: Equatable, Sendable {
         var count = 0
         var slowCount = 0
+        var overBudgetCount = 0
         var worst: Duration = .zero
         var last: Duration?
+    }
+
+    struct KeyDelayPercentiles: Equatable, Sendable {
+        var p50: Duration
+        var p95: Duration
     }
 
     struct Event: Equatable, Identifiable, Sendable {
@@ -60,12 +66,19 @@ final class DeveloperDiagnosticsLog: ObservableObject {
     /// A key slower than this misses about three frames at 60 Hz, which is
     /// when a pause starts to be noticeable.
     static let slowKeyDelay: Duration = .milliseconds(50)
+    /// Target upper bound for Perch's own main-thread key dispatch.
+    static let perchKeyDelayBudget: Duration = .milliseconds(4)
+    static let keyDelaySampleCapacity = 256
 
     let capacity: Int
     /// Not published: keys arrive faster than the HUD needs, and the HUD
     /// samples once a second anyway.
     private(set) var perchKeyDelay = KeyDelayStats()
     private(set) var pageKeyDelay = KeyDelayStats()
+    private var perchKeyDelaySamples: [Duration] = []
+    private var perchKeyDelayCursor = 0
+    private var pageKeyDelaySamples: [Duration] = []
+    private var pageKeyDelayCursor = 0
     @Published private(set) var events: [Event] = []
     @Published private(set) var intervals: [Interval] = []
     @Published private(set) var counters = Counters()
@@ -136,13 +149,32 @@ final class DeveloperDiagnosticsLog: ObservableObject {
         if isSlow {
             stats.slowCount += 1
         }
+        if stage == .perch, duration >= Self.perchKeyDelayBudget {
+            stats.overBudgetCount += 1
+        }
         switch stage {
-        case .perch: perchKeyDelay = stats
-        case .page: pageKeyDelay = stats
+        case .perch:
+            perchKeyDelay = stats
+            appendSample(duration, to: &perchKeyDelaySamples, cursor: &perchKeyDelayCursor)
+        case .page:
+            pageKeyDelay = stats
+            appendSample(duration, to: &pageKeyDelaySamples, cursor: &pageKeyDelayCursor)
         }
         if isSlow {
             record(.typing, "Slow key (\(stage.rawValue)): \(duration.diagnosticsMilliseconds) ms")
         }
+    }
+
+    func keyDelayPercentiles(for stage: KeyDelayStage) -> KeyDelayPercentiles? {
+        let samples = switch stage {
+        case .perch: perchKeyDelaySamples
+        case .page: pageKeyDelaySamples
+        }
+        guard !samples.isEmpty else { return nil }
+        let sorted = samples.sorted()
+        let p50Index = min(sorted.count - 1, (sorted.count - 1) * 50 / 100)
+        let p95Index = min(sorted.count - 1, (sorted.count - 1) * 95 / 100)
+        return KeyDelayPercentiles(p50: sorted[p50Index], p95: sorted[p95Index])
     }
 
     /// Records the delay for an AppKit key event, whose timestamp counts from
@@ -174,6 +206,23 @@ final class DeveloperDiagnosticsLog: ObservableObject {
         counters = Counters()
         perchKeyDelay = KeyDelayStats()
         pageKeyDelay = KeyDelayStats()
+        perchKeyDelaySamples.removeAll(keepingCapacity: true)
+        perchKeyDelayCursor = 0
+        pageKeyDelaySamples.removeAll(keepingCapacity: true)
+        pageKeyDelayCursor = 0
+    }
+
+    private func appendSample(
+        _ sample: Duration,
+        to buffer: inout [Duration],
+        cursor: inout Int
+    ) {
+        if buffer.count < Self.keyDelaySampleCapacity {
+            buffer.append(sample)
+        } else {
+            buffer[cursor] = sample
+            cursor = (cursor + 1) % Self.keyDelaySampleCapacity
+        }
     }
 
     private func takeID() -> Int {
@@ -193,6 +242,12 @@ extension Duration {
     var diagnosticsMilliseconds: Int {
         let (seconds, attoseconds) = components
         return Int(seconds) * 1_000 + Int(attoseconds / 1_000_000_000_000_000)
+    }
+
+    /// Milliseconds with sub-millisecond precision for key-delay budgets.
+    var diagnosticsFractionalMilliseconds: Double {
+        let (seconds, attoseconds) = components
+        return Double(seconds) * 1_000.0 + Double(attoseconds) / 1_000_000_000_000_000.0
     }
 }
 #endif

@@ -50,8 +50,18 @@ struct DiagnosticsHUDView: View {
             row("Saved states", "\(snapshot.web.interactionStateCount)")
         }
         section("Key delay") {
-            keyDelayRow("Waiting on Perch", snapshot.perchKeyDelay)
-            keyDelayRow("Notion page", snapshot.pageKeyDelay)
+            keyDelayRow(
+                "Waiting on Perch",
+                snapshot.perchKeyDelay,
+                percentiles: snapshot.perchKeyDelayPercentiles,
+                budgetCheck: true
+            )
+            keyDelayRow(
+                "Notion page",
+                snapshot.pageKeyDelay,
+                percentiles: snapshot.pageKeyDelayPercentiles,
+                budgetCheck: false
+            )
         }
         section("Counters") {
             row("Pressure", "warn \(snapshot.counters.memoryPressureWarnings) · crit \(snapshot.counters.memoryPressureCriticals)")
@@ -112,16 +122,26 @@ struct DiagnosticsHUDView: View {
 
     private func keyDelayRow(
         _ label: String,
-        _ stats: DeveloperDiagnosticsLog.KeyDelayStats
+        _ stats: DeveloperDiagnosticsLog.KeyDelayStats,
+        percentiles: DeveloperDiagnosticsLog.KeyDelayPercentiles?,
+        budgetCheck: Bool
     ) -> some View {
-        row(
-            label,
-            stats.last == nil
-                ? "no keys yet"
-                : "\(stats.last?.diagnosticsMilliseconds ?? 0) ms · worst "
-                    + "\(stats.worst.diagnosticsMilliseconds) · slow \(stats.slowCount)/\(stats.count)",
-            warning: stats.slowCount > 0
-        )
+        let value: String
+        if let last = stats.last {
+            if let percentiles {
+                let p95 = String(format: "%.1f", percentiles.p95.diagnosticsFractionalMilliseconds)
+                value = "\(last.diagnosticsMilliseconds) ms · p95 \(p95) · worst "
+                    + "\(stats.worst.diagnosticsMilliseconds) · slow \(stats.slowCount)/\(stats.count)"
+            } else {
+                value = "\(last.diagnosticsMilliseconds) ms · worst "
+                    + "\(stats.worst.diagnosticsMilliseconds) · slow \(stats.slowCount)/\(stats.count)"
+            }
+        } else {
+            value = "no keys yet"
+        }
+        let isWarning = stats.slowCount > 0
+            || (budgetCheck && (percentiles?.p95 ?? .zero) >= DeveloperDiagnosticsLog.perchKeyDelayBudget)
+        return row(label, value, warning: isWarning)
     }
 
     private func isProblem(_ state: NotionWebSessionState) -> Bool {

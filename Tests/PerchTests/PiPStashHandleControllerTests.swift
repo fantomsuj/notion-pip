@@ -543,6 +543,44 @@ final class PiPStashHandleControllerTests: XCTestCase {
         XCTAssertEqual(prewarmCount, 2)
     }
 
+    func testPullRevealOrdersHandleFrontOnceAcrossRepeatedDragTicks() throws {
+        let handlePanel = HeadlessPanel(
+            contentRect: .zero,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        let shelfPanel = HeadlessPanel(
+            contentRect: .zero,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        let controller = PiPStashHandleController(
+            visibleFramesProvider: { [self] in visibleFrames },
+            handlePanel: handlePanel,
+            shelfPanel: shelfPanel,
+            shelfDismissDelay: .zero,
+            activateApplication: {}
+        )
+        present(controller)
+        handlePanel.resetOrderCounts()
+        shelfPanel.resetOrderCounts()
+
+        for step in 1...20 {
+            controller.updatePullReveal(inwardDistance: CGFloat(step * 4))
+        }
+
+        XCTAssertEqual(handlePanel.orderFrontRegardlessCount, 1)
+        XCTAssertEqual(shelfPanel.orderOutCount, 0)
+
+        _ = controller.finishPullReveal(inwardDistance: 10)
+        controller.updatePullReveal(inwardDistance: 12)
+        controller.updatePullReveal(inwardDistance: 24)
+
+        XCTAssertEqual(handlePanel.orderFrontRegardlessCount, 2)
+    }
+
     private func makeController(
         itemCount: Int,
         activateApplication: @escaping @MainActor () -> Void = {}
@@ -651,6 +689,8 @@ final class PiPStashHandleControllerTests: XCTestCase {
 @MainActor
 private final class HeadlessPanel: NSPanel {
     private var orderedIn = false
+    private(set) var orderFrontRegardlessCount = 0
+    private(set) var orderOutCount = 0
 
     override var isVisible: Bool {
         orderedIn
@@ -658,6 +698,7 @@ private final class HeadlessPanel: NSPanel {
 
     override func orderFrontRegardless() {
         orderedIn = true
+        orderFrontRegardlessCount += 1
     }
 
     override func makeKeyAndOrderFront(_ sender: Any?) {
@@ -666,6 +707,12 @@ private final class HeadlessPanel: NSPanel {
 
     override func orderOut(_ sender: Any?) {
         orderedIn = false
+        orderOutCount += 1
+    }
+
+    func resetOrderCounts() {
+        orderFrontRegardlessCount = 0
+        orderOutCount = 0
     }
 }
 

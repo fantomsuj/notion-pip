@@ -138,6 +138,9 @@ extension AppRuntime {
         else {
             return false
         }
+        if currentPage == page {
+            return true
+        }
         publishRename(of: page)
         schedulePersistenceAfterRename(of: page)
         return true

@@ -211,6 +211,66 @@ final class DeveloperDiagnosticsTests: XCTestCase {
         XCTAssertEqual(DiagnosticsSnapshot.formatBytes(1_536 * 1_048_576), "1.50 GB")
     }
 
+    func testPerchKeyDelayTracksFourMillisecondBudgetAndPercentiles() {
+        let log = DeveloperDiagnosticsLog()
+
+        for ms in [1, 1, 2, 2, 2, 3, 3, 3, 4, 6] {
+            log.recordKeyDelay(.milliseconds(ms), stage: .perch)
+        }
+
+        XCTAssertEqual(log.perchKeyDelay.count, 10)
+        XCTAssertEqual(log.perchKeyDelay.overBudgetCount, 2)
+        XCTAssertEqual(log.perchKeyDelay.slowCount, 0)
+        let percentiles = log.keyDelayPercentiles(for: .perch)
+        XCTAssertEqual(percentiles?.p50, .milliseconds(2))
+        XCTAssertEqual(percentiles?.p95, .milliseconds(4))
+
+        let summary = DiagnosticsSnapshot.describe(
+            log.perchKeyDelay,
+            percentiles: percentiles,
+            budgetMilliseconds: 4
+        )
+        XCTAssertTrue(summary.contains("p50 2.0 ms"), summary)
+        XCTAssertTrue(summary.contains("p95 4.0 ms"), summary)
+        XCTAssertTrue(summary.contains(">=4 ms 2/10"), summary)
+    }
+
+    func testKeyCapablePiPPanelKeyDownDispatchStaysUnderFourMillisecondBudget() throws {
+        let log = DeveloperDiagnosticsLog.shared
+        log.reset()
+        defer { log.reset() }
+
+        let panel = KeyCapablePiPPanel(
+            contentRect: CGRect(x: 100, y: 100, width: 400, height: 500),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        defer { panel.orderOut(nil) }
+
+        for _ in 0..<50 {
+            let event = try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: .zero,
+                    modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: panel.windowNumber,
+                    context: nil,
+                    characters: "a",
+                    charactersIgnoringModifiers: "a",
+                    isARepeat: false,
+                    keyCode: 0
+                )
+            )
+            panel.sendEvent(event)
+        }
+
+        XCTAssertEqual(log.perchKeyDelay.count, 50)
+        let percentiles = try XCTUnwrap(log.keyDelayPercentiles(for: .perch))
+        XCTAssertLessThan(percentiles.p95, DeveloperDiagnosticsLog.perchKeyDelayBudget)
+    }
+
     private func reading(
         cpu: UInt64,
         uptime: UInt64,
