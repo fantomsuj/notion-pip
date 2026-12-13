@@ -7,10 +7,21 @@ enum SpaceTransitionWindowAnimator {
         _ frame: SpaceTransitionMotionPolicy.VisualFrame,
         to windows: [NSWindow]
     ) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         for window in windows {
-            window.alphaValue = frame.opacity
-            applyTransform(frame, to: window)
+            if let layer = chromeLayer(for: window) {
+                layer.removeAnimation(forKey: "perchSpaceOpacity")
+                layer.removeAnimation(forKey: "perchSpaceTransform")
+                layer.opacity = Float(frame.opacity)
+                if !window.styleMask.contains(.titled) {
+                    layer.transform = transform(for: frame)
+                }
+            } else {
+                window.alphaValue = frame.opacity
+            }
         }
+        CATransaction.commit()
     }
 
     static func animate(
@@ -20,22 +31,37 @@ enum SpaceTransitionWindowAnimator {
         timingFunction: CAMediaTimingFunction
     ) async {
         guard !windows.isEmpty else { return }
-        await NSAnimationContext.runAnimationGroup { context in
-            context.duration = duration
-            context.timingFunction = timingFunction
+        await withCheckedContinuation { continuation in
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(duration)
+            CATransaction.setAnimationTimingFunction(timingFunction)
+            CATransaction.setCompletionBlock {
+                continuation.resume()
+            }
             for window in windows {
-                window.animator().alphaValue = frame.opacity
-                guard !window.styleMask.contains(.titled),
-                    let layer = chromeLayer(for: window)
-                else {
+                guard let layer = chromeLayer(for: window) else {
+                    window.alphaValue = frame.opacity
                     continue
                 }
-                CATransaction.begin()
-                CATransaction.setAnimationDuration(duration)
-                CATransaction.setAnimationTimingFunction(timingFunction)
-                layer.transform = transform(for: frame)
-                CATransaction.commit()
+                let opacityAnimation = CABasicAnimation(keyPath: "opacity")
+                opacityAnimation.fromValue = layer.presentation()?.opacity ?? layer.opacity
+                opacityAnimation.toValue = Float(frame.opacity)
+                opacityAnimation.duration = duration
+                opacityAnimation.timingFunction = timingFunction
+                layer.opacity = Float(frame.opacity)
+                layer.add(opacityAnimation, forKey: "perchSpaceOpacity")
+
+                guard !window.styleMask.contains(.titled) else { continue }
+                let targetTransform = transform(for: frame)
+                let transformAnimation = CABasicAnimation(keyPath: "transform")
+                transformAnimation.fromValue = layer.presentation()?.transform ?? layer.transform
+                transformAnimation.toValue = targetTransform
+                transformAnimation.duration = duration
+                transformAnimation.timingFunction = timingFunction
+                layer.transform = targetTransform
+                layer.add(transformAnimation, forKey: "perchSpaceTransform")
             }
+            CATransaction.commit()
         }
     }
 
@@ -81,16 +107,8 @@ enum SpaceTransitionWindowAnimator {
         CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
     }
 
-    private static func applyTransform(
-        _ frame: SpaceTransitionMotionPolicy.VisualFrame,
-        to window: NSWindow
-    ) {
-        guard !window.styleMask.contains(.titled) else { return }
-        chromeLayer(for: window)?.transform = transform(for: frame)
-    }
-
     private static func chromeLayer(for window: NSWindow) -> CALayer? {
-        guard let chrome = window.contentView?.superview else { return nil }
+        guard let chrome = window.contentView?.superview ?? window.contentView else { return nil }
         chrome.wantsLayer = true
         return chrome.layer
     }

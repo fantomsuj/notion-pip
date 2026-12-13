@@ -44,6 +44,7 @@ final class PiPStashHandleController: PiPStashHandle {
     private var dropGeneration = 0
     private var presentationGeneration = 0
     private var isShelfFocusOwned = false
+    private var isPullRevealActive = false
     private lazy var shelfPanelDelegate = StashShelfPanelDelegate { [weak self] in
         self?.shelfDidResignKey()
     }
@@ -147,7 +148,10 @@ final class PiPStashHandleController: PiPStashHandle {
         handleTransitionGeneration &+= 1
         let generation = handleTransitionGeneration
         cancelShelfWork()
-        shelfPanel.orderOut(nil)
+        if shelfPanel.isVisible {
+            shelfPanel.orderOut(nil)
+        }
+        isPullRevealActive = false
         isHandleHovered = false
         isShelfHovered = false
         isShelfFocusOwned = false
@@ -167,19 +171,29 @@ final class PiPStashHandleController: PiPStashHandle {
         installHandleContent(side: placement.side)
 
         guard shouldAnimateEntrance else {
+            resetHandleLayerAppearance()
             if ownsHandlePanel {
                 handlePanel.alphaValue = 1
             }
-            handlePanel.setFrame(placement.frame, display: true)
-            handlePanel.orderFrontRegardless()
+            if handlePanel.frame != placement.frame {
+                handlePanel.setFrame(placement.frame, display: true)
+            }
+            if !handlePanel.isVisible {
+                handlePanel.orderFrontRegardless()
+            }
             return
         }
 
-        let initialFrame = PanelStashTransition.unsettledHandleFrame(for: placement)
-        handlePanel.alphaValue = 0
+        let offsetX = Self.unsettledOffsetX(for: placement.side)
+        handlePanel.alphaValue = 1
         handlePanel.ignoresMouseEvents = true
-        handlePanel.setFrame(initialFrame, display: false)
-        handlePanel.orderFrontRegardless()
+        if handlePanel.frame != placement.frame {
+            handlePanel.setFrame(placement.frame, display: false)
+        }
+        applyHandleLayerState(translationX: offsetX, opacity: 0)
+        if !handlePanel.isVisible {
+            handlePanel.orderFrontRegardless()
+        }
 
         handleTransitionTask = Task { @MainActor [weak self] in
             if case .coordinated = entrance {
@@ -191,12 +205,12 @@ final class PiPStashHandleController: PiPStashHandle {
             else {
                 return
             }
-            await NSAnimationContext.runAnimationGroup { context in
-                context.duration = PanelStashTransition.handleSettleDuration
-                context.timingFunction = PanelStashTransition.timingFunction()
-                handlePanel.animator().setFrame(placement.frame, display: true)
-                handlePanel.animator().alphaValue = 1
-            }
+            await animateHandleLayer(
+                toTranslationX: 0,
+                opacity: 1,
+                duration: PanelStashTransition.handleSettleDuration,
+                timingFunction: PanelStashTransition.timingFunction()
+            )
             guard !Task.isCancelled,
                 handleTransitionGeneration == generation
             else {
@@ -216,9 +230,17 @@ final class PiPStashHandleController: PiPStashHandle {
         handleTransitionTask?.cancel()
         handleTransitionTask = nil
         cancelShelfWork()
-        shelfPanel.orderOut(nil)
-        handlePanel.orderOut(nil)
-        handlePanel.alphaValue = 1
+        isPullRevealActive = false
+        if shelfPanel.isVisible {
+            shelfPanel.orderOut(nil)
+        }
+        if handlePanel.isVisible {
+            handlePanel.orderOut(nil)
+        }
+        resetHandleLayerAppearance()
+        if ownsHandlePanel {
+            handlePanel.alphaValue = 1
+        }
         handlePanel.ignoresMouseEvents = false
         currentPlacement = nil
         onRestore = nil
@@ -320,15 +342,15 @@ final class PiPStashHandleController: PiPStashHandle {
         }
 
         handlePanel.ignoresMouseEvents = true
-        let unsettledFrame = PanelStashTransition.unsettledHandleFrame(for: currentPlacement)
+        let offsetX = Self.unsettledOffsetX(for: currentPlacement.side)
         handleTransitionTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            await NSAnimationContext.runAnimationGroup { context in
-                context.duration = PanelStashTransition.handleSettleDuration
-                context.timingFunction = PanelStashTransition.timingFunction()
-                handlePanel.animator().setFrame(unsettledFrame, display: true)
-                handlePanel.animator().alphaValue = 0
-            }
+            await animateHandleLayer(
+                toTranslationX: offsetX,
+                opacity: 0,
+                duration: PanelStashTransition.handleSettleDuration,
+                timingFunction: PanelStashTransition.timingFunction()
+            )
             guard !Task.isCancelled,
                 handleTransitionGeneration == generation
             else {
@@ -384,24 +406,35 @@ final class PiPStashHandleController: PiPStashHandle {
 
     func updatePullReveal(inwardDistance: CGFloat) {
         onPrewarmIntent?()
-        dismissShelf()
+        if shelfPanel.isVisible || shelfLoadTask != nil || shelfDismissTask != nil {
+            dismissShelf()
+        }
         onPullRevealChange?(inwardDistance)
-        handlePanel.orderFrontRegardless()
+        if !isPullRevealActive {
+            isPullRevealActive = true
+            handlePanel.orderFrontRegardless()
+        }
     }
 
     @discardableResult
     func finishPullReveal(inwardDistance: CGFloat) -> Bool {
-        dismissShelf()
+        isPullRevealActive = false
+        if shelfPanel.isVisible || shelfLoadTask != nil || shelfDismissTask != nil {
+            dismissShelf()
+        }
         let didRestore = onPullRevealEnd?(inwardDistance) ?? false
         guard !didRestore, let currentPlacement else { return didRestore }
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            handlePanel.setFrame(currentPlacement.frame, display: true)
+            if handlePanel.frame != currentPlacement.frame {
+                handlePanel.setFrame(currentPlacement.frame, display: false)
+            }
             return false
         }
+        guard handlePanel.frame != currentPlacement.frame else { return false }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = MotionTokens.Duration.fast
             context.timingFunction = MotionTokens.smoothOutTimingFunction()
-            handlePanel.animator().setFrame(currentPlacement.frame, display: true)
+            handlePanel.animator().setFrame(currentPlacement.frame, display: false)
         }
         return false
     }
@@ -425,7 +458,9 @@ final class PiPStashHandleController: PiPStashHandle {
         let didOwnShelfFocus = isShelfFocusOwned
         cancelShelfWork()
         isShelfFocusOwned = false
-        shelfPanel.orderOut(nil)
+        if shelfPanel.isVisible {
+            shelfPanel.orderOut(nil)
+        }
         isShelfHovered = false
         if notifyingFocusEnd, didOwnShelfFocus {
             onShelfFocusChange?(false)
@@ -700,6 +735,7 @@ final class PiPStashHandleController: PiPStashHandle {
     }
 
     private func updateHandleFrame(_ frame: CGRect) {
+        guard handlePanel.frame != frame else { return }
         guard animatesDropTransition,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         else {
@@ -709,7 +745,68 @@ final class PiPStashHandleController: PiPStashHandle {
         NSAnimationContext.runAnimationGroup { context in
             context.duration = Self.dropTransitionDuration
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            handlePanel.animator().setFrame(frame, display: true)
+            handlePanel.animator().setFrame(frame, display: false)
+        }
+    }
+
+    private static func unsettledOffsetX(for side: PanelStashSide) -> CGFloat {
+        side == .left
+            ? -PanelStashTransition.handleSettleOffset
+            : PanelStashTransition.handleSettleOffset
+    }
+
+    private func handleLayer() -> CALayer? {
+        guard let view = handlePanel.contentView else { return nil }
+        view.wantsLayer = true
+        return view.layer
+    }
+
+    private func applyHandleLayerState(translationX: CGFloat, opacity: Float) {
+        guard let layer = handleLayer() else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.removeAnimation(forKey: "perchHandleTransform")
+        layer.removeAnimation(forKey: "perchHandleOpacity")
+        layer.transform = CATransform3DMakeTranslation(translationX, 0, 0)
+        layer.opacity = opacity
+        CATransaction.commit()
+    }
+
+    private func resetHandleLayerAppearance() {
+        applyHandleLayerState(translationX: 0, opacity: 1)
+    }
+
+    private func animateHandleLayer(
+        toTranslationX translationX: CGFloat,
+        opacity: Float,
+        duration: TimeInterval,
+        timingFunction: CAMediaTimingFunction
+    ) async {
+        guard let layer = handleLayer() else { return }
+        let targetTransform = CATransform3DMakeTranslation(translationX, 0, 0)
+        await withCheckedContinuation { continuation in
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(duration)
+            CATransaction.setAnimationTimingFunction(timingFunction)
+            CATransaction.setCompletionBlock {
+                continuation.resume()
+            }
+            let transformAnimation = CABasicAnimation(keyPath: "transform")
+            transformAnimation.fromValue = layer.presentation()?.transform ?? layer.transform
+            transformAnimation.toValue = targetTransform
+            transformAnimation.duration = duration
+            transformAnimation.timingFunction = timingFunction
+            layer.transform = targetTransform
+            layer.add(transformAnimation, forKey: "perchHandleTransform")
+
+            let opacityAnimation = CABasicAnimation(keyPath: "opacity")
+            opacityAnimation.fromValue = layer.presentation()?.opacity ?? layer.opacity
+            opacityAnimation.toValue = opacity
+            opacityAnimation.duration = duration
+            opacityAnimation.timingFunction = timingFunction
+            layer.opacity = opacity
+            layer.add(opacityAnimation, forKey: "perchHandleOpacity")
+            CATransaction.commit()
         }
     }
 }

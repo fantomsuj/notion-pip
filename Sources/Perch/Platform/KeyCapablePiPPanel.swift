@@ -1,6 +1,7 @@
 import AppKit
 import QuartzCore
 import SwiftUI
+import WebKit
 
 final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
     static let stashCloseButtonLabel = "Stash Perch to Side"
@@ -33,6 +34,20 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
 
     override var canBecomeKey: Bool {
         true
+    }
+
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        if let targetView = responder as? NSView,
+            let currentView = firstResponder as? NSView,
+            currentView === targetView
+                || (targetView is WKWebView && currentView.isDescendant(of: targetView))
+        {
+            return true
+        }
+        if responder == nil, firstResponder == nil || firstResponder === self {
+            return true
+        }
+        return super.makeFirstResponder(responder)
     }
 
     override func sendEvent(_ event: NSEvent) {
@@ -140,6 +155,7 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
     override func orderOut(_ sender: Any?) {
         topEdgeTrackpadMoveController.reset()
         cancelSpaceTransition()
+        guard isVisible else { return }
         super.orderOut(sender)
     }
 
@@ -165,8 +181,12 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
     }
 
     func present() {
-        NSApp.activate(ignoringOtherApps: true)
-        makeKeyAndOrderFront(nil)
+        if !NSApp.isActive {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        if !isVisible || !isKeyWindow {
+            makeKeyAndOrderFront(nil)
+        }
     }
 
     func playSpaceTransition(
@@ -250,29 +270,38 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
             return
         }
 
-        // Lay the page out once at its final size instead of on every frame.
+        // Lay the page out once at its final size and drive motion on the GPU
+        // layer so WindowServer is not flooded with 120 Hz setFrame/alpha IPC.
         freezeContent(forFrame: restoredFrame)
-        setFrame(transitionFrame, display: false)
-        alphaValue = 0
+        if frame != restoredFrame {
+            setFrame(restoredFrame, display: false)
+        }
+        alphaValue = 1
+        let startTransform = Self.stashLayerTransform(
+            from: restoredFrame,
+            to: transitionFrame
+        )
+        applyStashLayerState(transform: startTransform, opacity: 0)
         present()
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = PanelStashTransition.duration
-            context.timingFunction = PanelStashTransition.timingFunction()
-            animator().setFrame(restoredFrame, display: true)
-            animator().alphaValue = 1
-        } completionHandler: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self,
-                    stashAnimationGeneration == generation
-                else {
-                    return
-                }
-                pendingStashOriginalFrame = nil
-                setFrame(restoredFrame, display: false)
-                unfreezeContent()
-                alphaValue = 1
-                completion()
+        animateStashLayer(
+            toTransform: CATransform3DIdentity,
+            opacity: 1,
+            duration: PanelStashTransition.duration,
+            timingFunction: PanelStashTransition.timingFunction()
+        ) { [weak self] in
+            guard let self,
+                self.stashAnimationGeneration == generation
+            else {
+                return
             }
+            self.pendingStashOriginalFrame = nil
+            if self.frame != restoredFrame {
+                self.setFrame(restoredFrame, display: false)
+            }
+            self.resetStashLayerAppearance()
+            self.unfreezeContent()
+            self.alphaValue = 1
+            completion()
         }
     }
 
@@ -280,9 +309,13 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
         cancelSpaceTransition()
         cancelPendingStashDismissal()
         cancelFrameAnimation()
-        setFrame(frame, display: false)
+        if self.frame != frame {
+            setFrame(frame, display: false)
+        }
         alphaValue = 1
-        orderFrontRegardless()
+        if !isVisible {
+            orderFrontRegardless()
+        }
     }
 
     func pulseLocateHalo() {
@@ -303,12 +336,20 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
         haloPanel.hidesOnDeactivate = false
         haloPanel.isReleasedWhenClosed = false
         haloPanel.collectionBehavior = collectionBehavior
-        haloPanel.contentView = NSHostingView(rootView: LocateHaloView())
-        haloPanel.alphaValue = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : 0
+        let hostingView = NSHostingView(rootView: LocateHaloView())
+        hostingView.wantsLayer = true
+        haloPanel.contentView = hostingView
+        haloPanel.alphaValue = 1
+        let reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if let haloLayer = hostingView.layer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            haloLayer.opacity = reducesMotion ? 1 : 0
+            CATransaction.commit()
+        }
         addChildWindow(haloPanel, ordered: .above)
         locateHaloPanel = haloPanel
 
-        let reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         locateHaloTask = Task { @MainActor [weak self, weak haloPanel] in
             guard let self, let haloPanel else { return }
             if reducesMotion {
@@ -316,20 +357,22 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
                     Int(MotionTokens.Duration.fast * 1000)
                 ))
             } else {
-                await NSAnimationContext.runAnimationGroup { context in
-                    context.duration = MotionTokens.Duration.micro
-                    context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                    haloPanel.animator().alphaValue = 1
-                }
+                await Self.animateLayerOpacity(
+                    of: haloPanel.contentView?.layer,
+                    to: 1,
+                    duration: MotionTokens.Duration.micro,
+                    timingFunction: CAMediaTimingFunction(name: .easeOut)
+                )
                 try? await Task.sleep(for: .milliseconds(
                     Int(MotionTokens.Duration.quick * 1000)
                 ))
                 guard !Task.isCancelled else { return }
-                await NSAnimationContext.runAnimationGroup { context in
-                    context.duration = MotionTokens.Duration.quick
-                    context.timingFunction = CAMediaTimingFunction(name: .easeIn)
-                    haloPanel.animator().alphaValue = 0
-                }
+                await Self.animateLayerOpacity(
+                    of: haloPanel.contentView?.layer,
+                    to: 0,
+                    duration: MotionTokens.Duration.quick,
+                    timingFunction: CAMediaTimingFunction(name: .easeIn)
+                )
             }
             guard !Task.isCancelled else { return }
             self.removeLocateHalo()
@@ -352,13 +395,16 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
         stashAnimationGeneration &+= 1
         cancelFrameAnimation()
         cancelSpaceTransition()
+        resetStashLayerAppearance()
         guard let pendingStashOriginalFrame else {
             unfreezeContent()
             alphaValue = 1
             return
         }
         self.pendingStashOriginalFrame = nil
-        setFrame(pendingStashOriginalFrame, display: false)
+        if frame != pendingStashOriginalFrame {
+            setFrame(pendingStashOriginalFrame, display: false)
+        }
         unfreezeContent()
         alphaValue = 1
     }
@@ -404,21 +450,29 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
         frameAnimationGeneration &+= 1
         let generation = frameAnimationGeneration
         pendingFrameAnimationCompletion = completion
+        let displayDuringAnimation = display && frame.size != self.frame.size
         NSAnimationContext.runAnimationGroup { context in
             context.duration = Self.springAnimationDuration
             context.timingFunction = Self.springTimingFunction()
-            animator().setFrame(frame, display: display)
+            animator().setFrame(frame, display: displayDuringAnimation)
         } completionHandler: { [weak self] in
-            Task { @MainActor [weak self] in
+            let finish: @MainActor () -> Void = { [weak self] in
                 guard let self,
-                    frameAnimationGeneration == generation,
-                    let completion = pendingFrameAnimationCompletion
+                    self.frameAnimationGeneration == generation,
+                    let completion = self.pendingFrameAnimationCompletion
                 else {
                     return
                 }
-                pendingFrameAnimationCompletion = nil
-                setFrame(frame, display: display)
+                self.pendingFrameAnimationCompletion = nil
+                if self.frame != frame {
+                    self.setFrame(frame, display: display)
+                }
                 completion()
+            }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { finish() }
+            } else {
+                Task { @MainActor in finish() }
             }
         }
     }
@@ -475,27 +529,128 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
         if !isContentFrozen {
             freezeContent(forFrame: frame)
         }
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = PanelStashTransition.duration
-            context.timingFunction = PanelStashTransition.timingFunction()
-            animator().setFrame(
-                Self.stashAnimationTargetFrame(from: frame, toward: placement),
-                display: true
-            )
-            animator().alphaValue = 0
-        } completionHandler: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                guard stashAnimationGeneration == generation else {
-                    return
-                }
-                self.pendingStashOriginalFrame = nil
-                self.orderOut(nil)
-                self.setFrame(restoreFrame, display: false)
-                self.unfreezeContent()
-                self.alphaValue = 1
-                completion()
+        let targetFrame = Self.stashAnimationTargetFrame(from: frame, toward: placement)
+        let targetTransform = Self.stashLayerTransform(from: frame, to: targetFrame)
+        animateStashLayer(
+            toTransform: targetTransform,
+            opacity: 0,
+            duration: PanelStashTransition.duration,
+            timingFunction: PanelStashTransition.timingFunction()
+        ) { [weak self] in
+            guard let self else { return }
+            guard self.stashAnimationGeneration == generation else {
+                return
             }
+            self.pendingStashOriginalFrame = nil
+            self.orderOut(nil)
+            self.resetStashLayerAppearance()
+            if self.frame != restoreFrame {
+                self.setFrame(restoreFrame, display: false)
+            }
+            self.unfreezeContent()
+            self.alphaValue = 1
+            completion()
+        }
+    }
+
+    private func stashAnimationLayer() -> CALayer? {
+        guard let view = contentView?.superview ?? contentView else { return nil }
+        view.wantsLayer = true
+        return view.layer
+    }
+
+    private static func stashLayerTransform(
+        from baseFrame: CGRect,
+        to targetFrame: CGRect
+    ) -> CATransform3D {
+        guard baseFrame.width > 0, baseFrame.height > 0 else {
+            return CATransform3DIdentity
+        }
+        let scaleX = targetFrame.width / baseFrame.width
+        let scaleY = targetFrame.height / baseFrame.height
+        let dx = targetFrame.minX - baseFrame.minX
+        let dy = targetFrame.minY - baseFrame.minY
+        var transform = CATransform3DMakeTranslation(dx, dy, 0)
+        transform = CATransform3DScale(transform, scaleX, scaleY, 1)
+        return transform
+    }
+
+    private func applyStashLayerState(transform: CATransform3D, opacity: Float) {
+        guard let layer = stashAnimationLayer() else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.removeAnimation(forKey: "perchStashTransform")
+        layer.removeAnimation(forKey: "perchStashOpacity")
+        layer.transform = transform
+        layer.opacity = opacity
+        CATransaction.commit()
+    }
+
+    private func resetStashLayerAppearance() {
+        applyStashLayerState(transform: CATransform3DIdentity, opacity: 1)
+    }
+
+    private func animateStashLayer(
+        toTransform targetTransform: CATransform3D,
+        opacity: Float,
+        duration: TimeInterval,
+        timingFunction: CAMediaTimingFunction,
+        completion: @escaping @MainActor () -> Void
+    ) {
+        guard let layer = stashAnimationLayer() else {
+            completion()
+            return
+        }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(duration)
+        CATransaction.setAnimationTimingFunction(timingFunction)
+        CATransaction.setCompletionBlock {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { completion() }
+            } else {
+                Task { @MainActor in completion() }
+            }
+        }
+        let transformAnimation = CABasicAnimation(keyPath: "transform")
+        transformAnimation.fromValue = layer.presentation()?.transform ?? layer.transform
+        transformAnimation.toValue = targetTransform
+        transformAnimation.duration = duration
+        transformAnimation.timingFunction = timingFunction
+        layer.transform = targetTransform
+        layer.add(transformAnimation, forKey: "perchStashTransform")
+
+        let opacityAnimation = CABasicAnimation(keyPath: "opacity")
+        opacityAnimation.fromValue = layer.presentation()?.opacity ?? layer.opacity
+        opacityAnimation.toValue = opacity
+        opacityAnimation.duration = duration
+        opacityAnimation.timingFunction = timingFunction
+        layer.opacity = opacity
+        layer.add(opacityAnimation, forKey: "perchStashOpacity")
+        CATransaction.commit()
+    }
+
+    private static func animateLayerOpacity(
+        of layer: CALayer?,
+        to opacity: Float,
+        duration: TimeInterval,
+        timingFunction: CAMediaTimingFunction
+    ) async {
+        guard let layer else { return }
+        await withCheckedContinuation { continuation in
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(duration)
+            CATransaction.setAnimationTimingFunction(timingFunction)
+            CATransaction.setCompletionBlock {
+                continuation.resume()
+            }
+            let animation = CABasicAnimation(keyPath: "opacity")
+            animation.fromValue = layer.presentation()?.opacity ?? layer.opacity
+            animation.toValue = opacity
+            animation.duration = duration
+            animation.timingFunction = timingFunction
+            layer.opacity = opacity
+            layer.add(animation, forKey: "perchHaloOpacity")
+            CATransaction.commit()
         }
     }
 }

@@ -497,6 +497,80 @@ final class PiPPanelGeometryTests: XCTestCase {
         XCTAssertEqual(rightStart.size, rightPlacement.frame.size)
     }
 
+    func testManualResizeCompletesSynchronouslyAfterProgrammaticFrameUpdate() {
+        let visibleFrame = CGRect(x: 0, y: 0, width: 1_200, height: 900)
+        let initialFrame = CGRect(x: 200, y: 200, width: 480, height: 600)
+        let resizedFrame = CGRect(x: 200, y: 200, width: 620, height: 680)
+        let panel = EdgeHandleDropFramePanel(frame: initialFrame)
+        let coordinator = PiPPanelCoordinator(
+            panel: panel,
+            pageLoader: EdgeHandleDropPageLoader(),
+            visibleFramesProvider: { [visibleFrame] }
+        )
+        var recordedSizes: [CGSize] = []
+        coordinator.onManualResizeCompletion = { recordedSizes.append($0) }
+
+        coordinator.reclampPanelFrame(visibleFrames: [visibleFrame])
+        panel.setFrame(resizedFrame, display: false)
+        NotificationCenter.default.post(
+            name: NSWindow.didEndLiveResizeNotification,
+            object: panel
+        )
+
+        XCTAssertEqual(recordedSizes, [resizedFrame.size])
+    }
+
+    func testWillStartLiveResizeClearsProgrammaticFrameFlagSoManualResizeIsRecorded() {
+        let visibleFrame = CGRect(x: 0, y: 0, width: 1_200, height: 900)
+        let initialFrame = CGRect(x: 100, y: 100, width: 480, height: 600)
+        let resizedFrame = CGRect(x: 100, y: 100, width: 640, height: 700)
+        let panel = EdgeHandleDropFramePanel(frame: initialFrame, defersAnimatedFrame: true)
+        let coordinator = PiPPanelCoordinator(
+            panel: panel,
+            pageLoader: EdgeHandleDropPageLoader(),
+            visibleFramesProvider: { [visibleFrame] }
+        )
+        var recordedSizes: [CGSize] = []
+        coordinator.onManualResizeCompletion = { recordedSizes.append($0) }
+
+        coordinator.snapPanelToCorner()
+        NotificationCenter.default.post(
+            name: NSWindow.willStartLiveResizeNotification,
+            object: panel
+        )
+        panel.setFrame(resizedFrame, display: false)
+        NotificationCenter.default.post(
+            name: NSWindow.didEndLiveResizeNotification,
+            object: panel
+        )
+
+        XCTAssertEqual(recordedSizes, [resizedFrame.size])
+    }
+
+    func testSpaceTransitionWindowAnimatorDrivesLayerOpacityWithoutMutatingWindowAlpha() {
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 200, height: 200),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = NSView(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
+        window.alphaValue = 1
+
+        SpaceTransitionWindowAnimator.apply(
+            SpaceTransitionMotionPolicy.departureFrame(direction: .toTrailing),
+            to: [window]
+        )
+
+        XCTAssertEqual(window.alphaValue, 1)
+        XCTAssertEqual((window.contentView?.superview ?? window.contentView)?.layer?.opacity, 0)
+
+        SpaceTransitionWindowAnimator.restore([window])
+
+        XCTAssertEqual(window.alphaValue, 1)
+        XCTAssertEqual((window.contentView?.superview ?? window.contentView)?.layer?.opacity, 1)
+    }
+
     private func makeDropHandlePanel() -> NSPanel {
         NSPanel(
             contentRect: .zero,
@@ -519,10 +593,12 @@ private final class EdgeHandleDropFramePanel: PiPPanelWindow {
     private(set) var frame: CGRect
     private(set) var isVisible = false
     let isExpanded = false
+    let defersAnimatedFrame: Bool
     var onClose: (@MainActor () -> Void)?
 
-    init(frame: CGRect) {
+    init(frame: CGRect, defersAnimatedFrame: Bool = false) {
         self.frame = frame
+        self.defersAnimatedFrame = defersAnimatedFrame
     }
 
     func present() {
@@ -539,6 +615,18 @@ private final class EdgeHandleDropFramePanel: PiPPanelWindow {
 
     func setFrame(_ frame: CGRect, display: Bool) {
         self.frame = frame
+    }
+
+    func setFrame(
+        _ frame: CGRect,
+        display: Bool,
+        animate: Bool,
+        completion: @escaping @MainActor () -> Void
+    ) {
+        self.frame = frame
+        if !(animate && defersAnimatedFrame) {
+            completion()
+        }
     }
 }
 

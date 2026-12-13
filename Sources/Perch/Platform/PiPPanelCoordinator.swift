@@ -23,6 +23,7 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
     private let spaceTransitionObserver: (any SpaceTransitionObserving)?
     private(set) var currentPage: NotionPageReference?
     private(set) var currentCustomURL: CustomPinnedURL?
+    private var liveResizeStartObserver: NSObjectProtocol?
     private var liveResizeObserver: NSObjectProtocol?
     private var moveObserver: NSObjectProtocol?
     private var spaceTransitionState = SpaceTransitionState.idle
@@ -299,12 +300,21 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
         displayTopologyObserver?.start { [weak self] topology in
             self?.applyDisplayTopology(topology)
         }
+        liveResizeStartObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willStartLiveResizeNotification,
+            object: panel,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.beginManualLiveResize()
+            }
+        }
         liveResizeObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didEndLiveResizeNotification,
             object: panel,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 self?.recordManualResizeCompletion()
             }
         }
@@ -314,7 +324,13 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.moveScheduler.enqueue { [weak self] in
+                guard let self,
+                    !self.shouldIgnoreWindowGeometryNotifications,
+                    !self.panel.isInLiveResize
+                else {
+                    return
+                }
+                self.moveScheduler.enqueue { [weak self] in
                     self?.recordPanelMove()
                 }
             }
@@ -330,6 +346,9 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
 
     isolated deinit {
         savePendingPanelMove()
+        if let liveResizeStartObserver {
+            NotificationCenter.default.removeObserver(liveResizeStartObserver)
+        }
         if let liveResizeObserver {
             NotificationCenter.default.removeObserver(liveResizeObserver)
         }
@@ -1000,7 +1019,7 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
                 to: pullRevealState.visibleFrame,
                 progress: progress
             ),
-            display: true
+            display: false
         )
     }
 
@@ -1106,6 +1125,18 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
     private func savePendingPanelMove() {
         guard hasUnsavedPanelMove, let committedGeometry else { return }
         saveGeometry(committedGeometry)
+    }
+
+    private func beginManualLiveResize() {
+        guard !panel.isExpanded, !isStashDismissalActive, pullRevealState == nil else {
+            return
+        }
+        cancelPendingCornerSnap()
+        if isApplyingProgrammaticFrame || activeProgrammaticFrameTarget != nil {
+            programmaticFrameChangeGeneration &+= 1
+            activeProgrammaticFrameTarget = nil
+            isApplyingProgrammaticFrame = false
+        }
     }
 
     private func recordManualResizeCompletion() {
@@ -1334,12 +1365,7 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
             }
         }
         guard !animate else { return }
-        Task { @MainActor [weak self] in
-            guard let self,
-                programmaticFrameChangeGeneration == generation
-            else {
-                return
-            }
+        if programmaticFrameChangeGeneration == generation {
             isApplyingProgrammaticFrame = false
         }
     }

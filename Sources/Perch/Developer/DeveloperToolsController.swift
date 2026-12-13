@@ -92,7 +92,9 @@ final class DeveloperToolsController: NSObject, NSWindowDelegate {
             latestIntervals: log.latestIntervalPerOperation,
             recentEvents: log.events,
             perchKeyDelay: log.perchKeyDelay,
-            pageKeyDelay: log.pageKeyDelay
+            pageKeyDelay: log.pageKeyDelay,
+            perchKeyDelayPercentiles: log.keyDelayPercentiles(for: .perch),
+            pageKeyDelayPercentiles: log.keyDelayPercentiles(for: .page)
         )
         model.snapshot = snapshot
         return snapshot
