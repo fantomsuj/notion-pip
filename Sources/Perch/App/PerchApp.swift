@@ -157,6 +157,7 @@ private final class AppComposition {
             newNotionPage: { actionRelay.openNewNotionPage() },
             settings: { actionRelay.showSettings() },
             gettingStarted: { actionRelay.showGettingStarted() },
+            hasPendingUpdate: { updaterController.reminder.isPending },
             canCheckForUpdates: { [weak updaterController] in
                 updaterController?.canCheckForUpdates ?? false
             },

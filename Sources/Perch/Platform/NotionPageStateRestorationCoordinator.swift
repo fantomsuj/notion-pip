@@ -71,7 +71,7 @@ final class NotionPageStateRestorationCoordinator {
         if let restoration, restoration.pageID == page.pageID {
             durableRestorations[page.pageID] = restoration
         }
-        savedURL = restoration?.lastURL ?? page.canonicalURL
+        savedURL = durableRestorations[page.pageID]?.lastURL ?? page.canonicalURL
         savedURLPageID = page.pageID
     }
 
@@ -128,13 +128,13 @@ final class NotionPageStateRestorationCoordinator {
         }
         let trustedURL = currentURL ?? savedURL ?? page.canonicalURL
         let scroll = latestScrollSnapshots[page.pageID]
-            ?? NotionScrollSnapshot(x: 0, y: 0, progress: 0)
+        let saved = durableRestorations[page.pageID]
         guard let restoration = try? DurablePageRestoration(
             pageID: page.pageID,
             validatingLastURL: trustedURL,
-            scrollX: scroll.x,
-            scrollY: scroll.y,
-            scrollProgress: scroll.progress,
+            scrollX: scroll?.x ?? saved?.scrollX ?? 0,
+            scrollY: scroll?.y ?? saved?.scrollY ?? 0,
+            scrollProgress: scroll?.progress ?? saved?.scrollProgress ?? 0,
             updatedAt: now
         ) else {
             return nil

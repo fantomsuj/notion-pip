@@ -135,7 +135,7 @@ final class StatusItemController: NSObject {
         }
     }
 
-    @objc
+    @objc(mouseEntered:)
     func mouseEntered(with event: NSEvent) {
         guard let button = statusItem.button else { return }
         isHovered = true
@@ -144,7 +144,7 @@ final class StatusItemController: NSObject {
         }
     }
 
-    @objc
+    @objc(mouseExited:)
     func mouseExited(with event: NSEvent) {
         guard let button = statusItem.button else { return }
         isHovered = false

@@ -160,6 +160,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     var onRestorationCaptured: (@MainActor (DurablePageRestoration) -> Void)?
     private let scheduleCaptureTimeout: NotionWebEvictionScheduler
     private var captureTimeout: AnyCancellable?
+    private var attachmentGeneration: UInt = 0
     private var selectionCaptureGeneration = 0
     private var savedEditorSelection: (
         pageID: String,
@@ -646,16 +647,21 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
                 pageID: retainedPageID
             )
         }
+        let generation = attachmentGeneration
         if let warmResumeToken {
-            scheduleAfterAttachment {
-                warmResumeSignposter?.end(warmResumeToken, outcome: .success)
+            scheduleAfterAttachment { [weak self] in
+                let current = self?.attachmentGeneration == generation
+                warmResumeSignposter?.end(warmResumeToken, outcome: current ? .success : .cancelled)
             }
         }
         if shortcutPresentationMeasurement?.retention == .warm {
             switch state {
             case .active, .suspended:
+                let token = shortcutPresentationMeasurement?.token
                 scheduleAfterAttachment { [weak self] in
-                    self?.finishShortcutPresentationMeasurement(outcome: .success)
+                    guard let self, self.attachmentGeneration == generation,
+                          self.shortcutPresentationMeasurement?.token == token else { return }
+                    self.finishShortcutPresentationMeasurement(outcome: .success)
                 }
             case .offline, .failed:
                 finishShortcutPresentationMeasurement(outcome: .failure)
@@ -667,6 +673,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
 
     func panelDidHide() {
         guard panelIsVisible else { return }
+        attachmentGeneration &+= 1
         popupCoordinator.close()
         finishShortcutPresentationMeasurement(outcome: .cancelled)
         lifecycleController.panelDidHide()
@@ -978,6 +985,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
 
         finishNavigationRequestMeasurement(outcome: .cancelled)
         finishUsefulContentMeasurements(outcome: .cancelled)
+        cancelRestorationMeasurement()
 
         browserLogin.cancel()
         popupCoordinator.close()
@@ -1079,8 +1087,10 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
 
     private func restoreSelectionAfterAttachment(in webView: WKWebView, pageID: String?) {
         guard let pageID else { return }
+        let generation = attachmentGeneration
         scheduleAfterAttachment { [weak self, weak webView] in
             guard let self,
+                  self.attachmentGeneration == generation,
                   let webView,
                   self.panelIsVisible,
                   self.webView === webView,
@@ -1113,11 +1123,15 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         return page.pageID == pageID
     }
 
+    private func cancelRestorationMeasurement() {
+        guard let token = restorationToken else { return }
+        restorationToken = nil
+        performanceSignposter?.end(token, outcome: .cancelled)
+    }
+
     private func restoreOrLoad(page: NotionPageReference) {
         invalidateEditorSelection()
-        if restorationToken != nil {
-            performanceSignposter?.end(restorationToken, outcome: .cancelled)
-        }
+        cancelRestorationMeasurement()
         restorationToken = performanceSignposter?.begin(.notionSessionRestoration)
         let webView = ensureWebView()
         switch pageStateRestoration.restorationPlan(for: page) {
@@ -1225,10 +1239,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         }
         finishNavigationRequestMeasurement(outcome: .cancelled)
         finishUsefulContentMeasurements(outcome: .cancelled)
-        if restorationToken != nil {
-            performanceSignposter?.end(restorationToken, outcome: .cancelled)
-            restorationToken = nil
-        }
+        cancelRestorationMeasurement()
         popupCoordinator.close()
         detachedPageID = loadedPageID ?? detachedPageID
         loadedPageID = nil
@@ -1503,10 +1514,7 @@ extension NotionWebSession: WKNavigationDelegate {
             isCreatingNewPage = false
             finishNavigationRequestMeasurement(outcome: .cancelled)
             finishUsefulContentMeasurements(outcome: .cancelled)
-            if restorationToken != nil {
-                performanceSignposter?.end(restorationToken, outcome: .cancelled)
-                restorationToken = nil
-            }
+            cancelRestorationMeasurement()
             invalidateEditorSelectionAndSuspendIfHidden()
             return
         }
@@ -1537,10 +1545,7 @@ extension NotionWebSession: WKNavigationDelegate {
             isCreatingNewPage = false
             finishNavigationRequestMeasurement(outcome: .cancelled)
             finishUsefulContentMeasurements(outcome: .cancelled)
-            if restorationToken != nil {
-                performanceSignposter?.end(restorationToken, outcome: .cancelled)
-                restorationToken = nil
-            }
+            cancelRestorationMeasurement()
             invalidateEditorSelectionAndSuspendIfHidden()
             return
         }

@@ -55,6 +55,53 @@ final class NotionPageStateRestorationCoordinatorTests: XCTestCase {
         }
     }
 
+    func testCaptureBeforeFirstScrollKeepsRestoredPositionUntilUserReturnsToTop() throws {
+        let coordinator = NotionPageStateRestorationCoordinator()
+        let page = try makePage(id: firstPageID)
+        let saved = try DurablePageRestoration(
+            pageID: page.pageID,
+            validatingLastURL: page.canonicalURL,
+            scrollX: 4,
+            scrollY: 820,
+            scrollProgress: 0.7,
+            updatedAt: Date(timeIntervalSince1970: 10)
+        )
+        coordinator.prepareActivation(of: page, restoration: saved)
+        _ = coordinator.restorationPlan(for: page)
+
+        let early = try XCTUnwrap(
+            coordinator.capture(page: page, currentURL: nil, interactionState: nil)
+        )
+        XCTAssertEqual(early.scrollX, saved.scrollX)
+        XCTAssertEqual(early.scrollY, saved.scrollY)
+        XCTAssertEqual(early.scrollProgress, saved.scrollProgress)
+
+        coordinator.recordScroll(NotionScrollSnapshot(x: 0, y: 0, progress: 0), pageID: page.pageID)
+        let later = try XCTUnwrap(
+            coordinator.capture(page: page, currentURL: nil, interactionState: nil)
+        )
+        XCTAssertEqual(later.scrollX, 0)
+        XCTAssertEqual(later.scrollY, 0)
+        XCTAssertEqual(later.scrollProgress, 0)
+    }
+
+    func testActivationIgnoresRestorationForAnotherPage() throws {
+        let coordinator = NotionPageStateRestorationCoordinator()
+        let first = try makePage(id: firstPageID)
+        let second = try makePage(id: secondPageID)
+        let saved = try XCTUnwrap(
+            coordinator.capture(page: first, currentURL: first.canonicalURL, interactionState: nil)
+        )
+
+        coordinator.prepareActivation(of: second, restoration: saved)
+
+        guard case let .load(url, _) = coordinator.restorationPlan(for: second) else {
+            return XCTFail("Expected a fresh load")
+        }
+        XCTAssertEqual(url, second.canonicalURL)
+        XCTAssertNil(coordinator.takePendingScrollRestoration(for: second.pageID))
+    }
+
     func testDurablePlanLoadsLastURLAndConsumesScrollAfterFinish() throws {
         let coordinator = NotionPageStateRestorationCoordinator()
         let page = try makePage(id: firstPageID)

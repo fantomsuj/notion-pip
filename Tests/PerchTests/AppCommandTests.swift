@@ -32,6 +32,30 @@ final class AppCommandTests: XCTestCase {
         XCTAssertTrue(model.commands.allSatisfy(\.isEnabled))
     }
 
+    func testScheduledUpdateReminderAppearsInMenuUntilSessionEnds() throws {
+        let reminder = ScheduledUpdateReminder()
+        XCTAssertTrue(reminder.supportsGentleScheduledUpdateReminders)
+        XCTAssertTrue(reminder.responds(to: NSSelectorFromString("standardUserDriverWillHandleShowingUpdate:forUpdate:state:")))
+        XCTAssertTrue(reminder.responds(to: NSSelectorFromString("standardUserDriverDidReceiveUserAttentionForUpdate:")))
+        let model = AppCommandModel(
+            newNotionPage: {},
+            settings: {},
+            gettingStarted: {},
+            hasPendingUpdate: { reminder.isPending },
+            canCheckForUpdates: { true },
+            checkForUpdates: {},
+            quit: {}
+        )
+        let command = try XCTUnwrap(model.command(for: .checkForUpdates))
+        reminder.willShowUpdate(userInitiated: true)
+        XCTAssertEqual(command.title, "Check for Updates…")
+        reminder.willShowUpdate(userInitiated: false)
+        XCTAssertEqual(command.title, "Update Available…")
+        XCTAssertNotNil(AppKitCommandMenuFactory.make(commandModel: model).item(withTitle: "Update Available…"))
+        reminder.standardUserDriverWillFinishUpdateSession()
+        XCTAssertEqual(command.title, "Check for Updates…")
+    }
+
     func testCheckForUpdatesReflectsUpdaterAvailability() throws {
         let canCheck = AppCommandBoolean(false)
         var checkCount = 0

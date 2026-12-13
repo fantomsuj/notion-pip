@@ -4,6 +4,16 @@ import XCTest
 
 @MainActor
 final class StatusItemControllerTests: XCTestCase {
+    func testTrackingAreaOwnerRespondsToAppKitHoverSelectors() throws {
+        let harness = try makeHarness()
+        let button = try XCTUnwrap(harness.statusBar.capturedStatusItem?.button)
+        let area = try XCTUnwrap(button.trackingAreas.first { $0.owner === harness.controller })
+        let owner = try XCTUnwrap(area.owner as? NSObject)
+
+        XCTAssertTrue(owner.responds(to: #selector(NSResponder.mouseEntered(with:))))
+        XCTAssertTrue(owner.responds(to: #selector(NSResponder.mouseExited(with:))))
+    }
+
     func testGlyphChangePreservesHoverSeparation() throws {
         let harness = try makeHarness()
 
