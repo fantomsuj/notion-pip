@@ -154,6 +154,8 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     @Published private(set) var webView: WKWebView?
     @Published private(set) var pooledWebViews: [WKWebView] = []
     @Published private(set) var coldWakeSnapshotImage: NSImage?
+    @Published private(set) var currentPageZoom: Double = PageZoomPolicy.defaultZoom
+    @Published private(set) var zoomFeedbackToken: UInt = 0
     var state: NotionWebSessionState {
         lifecycleController.state
     }
@@ -198,6 +200,9 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     private let scheduleSPANavigationTimeout: NotionWebEvictionScheduler
     private let workingSetPolicy: PageWorkingSetPolicy
     private let hotWebViewPoolCapacity: Int
+    private let pageZoomStore: any PageZoomPersisting
+    private let compactPiPStyleApplicator: @MainActor (WKWebView, Bool) -> Void
+    private(set) var compactPiPModeEnabled: Bool
     private var hotPoolEligiblePageIDs: Set<String> = []
     private var activeSlot: WebViewSlot?
     private var pooledSlots: [WebViewSlot] = []
@@ -364,6 +369,90 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         hotPoolEligiblePageIDs = Set(pageIDs.map { workingSetPolicy.canonicalID($0) })
     }
 
+    var activeZoomDestinationKey: String? {
+        if let activeCustomURL {
+            return PageZoomPolicy.destinationKey(customURL: activeCustomURL)
+        }
+        if let pageID = activePage?.pageID ?? loadedPageID {
+            return PageZoomPolicy.destinationKey(pageID: pageID)
+        }
+        return nil
+    }
+
+    var canZoom: Bool {
+        activeZoomDestinationKey != nil && webView != nil
+    }
+
+    func zoomIn() {
+        setPageZoom(PageZoomPolicy.zoomIn(from: currentPageZoom), announceFeedback: true)
+    }
+
+    func zoomOut() {
+        setPageZoom(PageZoomPolicy.zoomOut(from: currentPageZoom), announceFeedback: true)
+    }
+
+    func resetZoom() {
+        setPageZoom(PageZoomPolicy.defaultZoom, announceFeedback: true)
+    }
+
+    func setPageZoom(_ zoom: Double, announceFeedback: Bool = false) {
+        guard let key = activeZoomDestinationKey else { return }
+        let clamped = PageZoomPolicy.clamped(zoom)
+        pageZoomStore.setZoom(clamped, for: key)
+        if abs(currentPageZoom - clamped) >= PageZoomPolicy.equalityTolerance {
+            currentPageZoom = clamped
+        }
+        if let webView {
+            applyPageZoom(clamped, to: webView)
+        }
+        if announceFeedback {
+            zoomFeedbackToken &+= 1
+        }
+    }
+
+    func setCompactPiPModeEnabled(_ enabled: Bool) {
+        guard compactPiPModeEnabled != enabled else { return }
+        compactPiPModeEnabled = enabled
+        for slot in pooledSlots {
+            compactPiPStyleApplicator(slot.webView, enabled)
+        }
+    }
+
+    static func applyCompactPiPStyle(to webView: WKWebView, enabled: Bool) {
+        webView.evaluateJavaScript(
+            NotionCompactPiPStyle.applyScript(enabled: enabled),
+            in: nil,
+            in: NotionBridgeContentWorld.world
+        ) { _ in }
+    }
+
+    private func applyStoredZoom(to targetWebView: WKWebView? = nil) {
+        let resolved: Double
+        if let key = activeZoomDestinationKey {
+            resolved = pageZoomStore.zoom(for: key)
+        } else {
+            resolved = PageZoomPolicy.defaultZoom
+        }
+        if abs(currentPageZoom - resolved) >= PageZoomPolicy.equalityTolerance {
+            currentPageZoom = resolved
+        }
+        if let view = targetWebView ?? webView {
+            applyPageZoom(resolved, to: view)
+        }
+    }
+
+    private func applyPageZoom(_ zoom: Double, to webView: WKWebView) {
+        let target = CGFloat(PageZoomPolicy.clamped(zoom))
+        if abs(webView.pageZoom - target) >= CGFloat(PageZoomPolicy.equalityTolerance) {
+            webView.pageZoom = target
+        }
+    }
+
+    private func applyCompactPiPStyleIfNeeded(to webView: WKWebView) {
+        guard activeCustomURL == nil else { return }
+        compactPiPStyleApplicator(webView, compactPiPModeEnabled)
+    }
+
     #if PERCH_DEVELOPER
     /// What the diagnostics HUD shows about the live web view.
     var developerDiagnosticsSnapshot: NotionWebDiagnosticsSnapshot {
@@ -510,7 +599,11 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         scheduleSPANavigationTimeout: @escaping NotionWebEvictionScheduler =
             NotionWebSession.scheduleOnMainActor(after:action:),
         hotWebViewPoolCapacity: Int = NotionWebSession.defaultHotWebViewPoolCapacity,
-        workingSetPolicy: PageWorkingSetPolicy = .standard
+        workingSetPolicy: PageWorkingSetPolicy = .standard,
+        pageZoomStore: any PageZoomPersisting = PageZoomStore(),
+        compactPiPModeEnabled: Bool = PanelOverlayPreferences.default.compactPiPModeEnabled,
+        compactPiPStyleApplicator: @escaping @MainActor (WKWebView, Bool) -> Void =
+            NotionWebSession.applyCompactPiPStyle(to:enabled:)
     ) {
         self.webView = nil
         self.scheduleCaptureTimeout = scheduleCaptureTimeout
@@ -560,6 +653,9 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         self.scheduleSPANavigationTimeout = scheduleSPANavigationTimeout
         self.workingSetPolicy = workingSetPolicy
         self.hotWebViewPoolCapacity = max(1, hotWebViewPoolCapacity)
+        self.pageZoomStore = pageZoomStore
+        self.compactPiPModeEnabled = compactPiPModeEnabled
+        self.compactPiPStyleApplicator = compactPiPStyleApplicator
         super.init()
         footprintReaderBox = { [weak self] in
             self?.totalWebContentFootprintBytes()
@@ -684,6 +780,8 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         deferredRendererRecoveryPageID = slot.deferredRendererRecoveryPageID
         savedEditorSelection = slot.savedEditorSelection
         syncPublishedPooledWebViews()
+        applyStoredZoom(to: slot.webView)
+        applyCompactPiPStyleIfNeeded(to: slot.webView)
     }
 
     private func refreshDOMBridges(afterTerminationOf webView: WKWebView) {
@@ -1206,6 +1304,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
             activeSlot.sessionState = .loading
         }
         beginNavigationRequestMeasurement()
+        applyStoredZoom(to: webView)
         loadRequest(webView, URLRequest(url: url))
     }
 
@@ -1441,6 +1540,8 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
             generation: pending.generation,
             documentTitle: webView.title
         )
+        applyStoredZoom(to: webView)
+        applyCompactPiPStyleIfNeeded(to: webView)
         let scrollRestoration =
             pageStateRestoration.takePendingScrollRestoration(for: pending.targetPage.pageID)
             ?? pageStateRestoration.durableRestoration(for: pending.targetPage.pageID)
@@ -2014,6 +2115,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
             interactionStateWriter(webView, interactionState)
             loadedPageID = page.pageID
             clearDetachedPageIfReturning(to: page.pageID)
+            applyStoredZoom(to: webView)
             lifecycleController.setState(.loading)
             if let activeSlot {
                 activeSlot.page = page
@@ -2260,6 +2362,8 @@ extension NotionWebSession: WKNavigationDelegate {
             performanceSignposter?.end(commitToUsefulContentToken, outcome: .cancelled)
         }
         commitToUsefulContentToken = performanceSignposter?.begin(.commitToUsefulContent)
+        applyStoredZoom(to: webView)
+        applyCompactPiPStyleIfNeeded(to: webView)
     }
 
     func webView(_ webView: WKWebView, didFinish _: WKNavigation!) {
@@ -2299,6 +2403,8 @@ extension NotionWebSession: WKNavigationDelegate {
             generation: currentBridgeGeneration,
             documentTitle: webView.title
         )
+        applyStoredZoom(to: webView)
+        applyCompactPiPStyleIfNeeded(to: webView)
         browserLoginRouteDidChange(to: webView.url)
         finishBrowserLoginRestorationIfNeeded(at: webView.url)
         retryPendingUsefulContentMessage()
@@ -2386,6 +2492,9 @@ extension NotionWebSession: WKNavigationDelegate {
         loadedPageID = resolvedPage.pageID
         loadedRequestURL = url
         isCreatingNewPage = false
+        if changesPage {
+            applyStoredZoom(to: webView)
+        }
         if let activeSlot {
             activeSlot.page = resolvedPage
             activeSlot.loadedPageID = resolvedPage.pageID

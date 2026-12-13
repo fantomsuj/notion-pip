@@ -21,6 +21,7 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
     private let contentRectForFrameRect: @MainActor (CGRect) -> CGRect
     private let geometryStore: any PanelGeometryPersisting
     private let spaceTransitionObserver: (any SpaceTransitionObserving)?
+    private let overlayAppearanceController: PanelOverlayAppearanceController?
     private(set) var currentPage: NotionPageReference?
     private(set) var currentCustomURL: CustomPinnedURL?
     private var liveResizeStartObserver: NSObjectProtocol?
@@ -111,6 +112,7 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
         onReturnToNotion: @escaping () -> Void = {},
         panelSizeController: PanelSizeController? = nil,
         panelPositionController: PanelPositionController? = nil,
+        overlayAppearanceController: PanelOverlayAppearanceController? = nil,
         agentStreamController: AgentStreamController? = nil,
         stashHandle: (any PiPStashHandle)? = nil,
         performanceSignposter: (any PerformanceSignposting)? = AppPerformanceSignposter.shared
@@ -205,8 +207,36 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
             geometryStore: geometryStore,
             frameForContentRect: frameForContentRect,
             contentRectForFrameRect: contentRectForFrameRect,
-            spaceTransitionObserver: AppKitSpaceTransitionObserver()
+            spaceTransitionObserver: AppKitSpaceTransitionObserver(),
+            overlayAppearanceController: overlayAppearanceController
         )
+        panel.zoomInAction = { [weak webSession] in
+            webSession?.zoomIn()
+        }
+        panel.zoomOutAction = { [weak webSession] in
+            webSession?.zoomOut()
+        }
+        panel.resetZoomAction = { [weak webSession] in
+            webSession?.resetZoom()
+        }
+        panel.canZoomProvider = { [weak webSession] in
+            webSession?.canZoom ?? false
+        }
+        panel.currentZoomProvider = { [weak webSession] in
+            webSession?.currentPageZoom ?? PageZoomPolicy.defaultZoom
+        }
+        panel.toggleCompactPiPModeAction = { [weak overlayAppearanceController] in
+            overlayAppearanceController?.toggleCompactPiPMode()
+        }
+        panel.isCompactPiPModeEnabledProvider = { [weak overlayAppearanceController] in
+            overlayAppearanceController?.preferences.compactPiPModeEnabled ?? false
+        }
+        panel.toggleGhostModeAction = { [weak overlayAppearanceController] in
+            overlayAppearanceController?.toggleGhostMode()
+        }
+        panel.isGhostModeEnabledProvider = { [weak overlayAppearanceController] in
+            overlayAppearanceController?.isGhostModeEnabled ?? false
+        }
         panelSizeController?.bind(to: self)
         panelPositionController?.bind(to: self)
         let contentView = NSHostingView(
@@ -215,6 +245,7 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
                 commandModel: commandModel,
                 panelSizeController: panelSizeController,
                 panelPositionController: panelPositionController,
+                overlayAppearanceController: overlayAppearanceController,
                 agentStreamController: agentStreamController,
                 onReloadSavedPin: onReloadSavedPin,
                 onStash: { [weak self] in
@@ -253,7 +284,8 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
         geometryStore: any PanelGeometryPersisting = TransientPanelGeometryStore(),
         frameForContentRect: @escaping @MainActor (CGRect) -> CGRect = { $0 },
         contentRectForFrameRect: @escaping @MainActor (CGRect) -> CGRect = { $0 },
-        spaceTransitionObserver: (any SpaceTransitionObserving)? = nil
+        spaceTransitionObserver: (any SpaceTransitionObserving)? = nil,
+        overlayAppearanceController: PanelOverlayAppearanceController? = nil
     ) {
         self.panel = panel
         self.pageLoader = pageLoader
@@ -282,6 +314,7 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
         self.frameForContentRect = frameForContentRect
         self.contentRectForFrameRect = contentRectForFrameRect
         self.spaceTransitionObserver = spaceTransitionObserver
+        self.overlayAppearanceController = overlayAppearanceController
         let actualContentSize = PanelFramePolicy.contentSize(
             forFrame: panel.frame,
             contentRectForFrameRect: contentRectForFrameRect
@@ -338,6 +371,21 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
         panel.onClose = { [weak self] in
             self?.onExternalPresentationAction?()
             _ = self?.stashOrRestoreCurrentPage()
+        }
+        panel.onFocusChange = { [weak overlayAppearanceController] isFocused in
+            overlayAppearanceController?.updatePanelFocus(isFocused)
+        }
+        panel.onPointerHoverChange = { [weak overlayAppearanceController] isHovering in
+            overlayAppearanceController?.updatePointerHovering(isHovering)
+        }
+        overlayAppearanceController?.panelFrameProvider = { [weak panel] in
+            panel?.frame ?? .zero
+        }
+        overlayAppearanceController?.onPresentationChange = { [weak panel] presentation, animated in
+            panel?.applyOverlayPresentation(presentation, animated: animated)
+        }
+        overlayAppearanceController?.onExitGhostModeToInteract = { [weak panel] in
+            panel?.present()
         }
         spaceTransitionObserver?.start { [weak self] event in
             self?.handleSpaceTransitionEvent(event)
@@ -845,11 +893,13 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
     }
 
     private func notifyPanelDidShow() {
+        overlayAppearanceController?.updatePanelVisibility(true)
         pageLoader.panelDidShow()
         onPresentationStateChange?()
     }
 
     private func notifyPanelDidHide() {
+        overlayAppearanceController?.updatePanelVisibility(false)
         pageLoader.panelDidHide()
         onPresentationStateChange?()
     }

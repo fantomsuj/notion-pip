@@ -86,6 +86,7 @@ private final class AppComposition {
     private let updaterController: AppUpdaterController
     private let panelSizeController: PanelSizeController
     private let panelPositionController: PanelPositionController
+    private let overlayAppearanceController: PanelOverlayAppearanceController
     private let webSession: NotionWebSession
     private let webKitCacheMaintenance = WebKitCacheMaintenance()
     private let allowsBackgroundLaunchPrewarm: @MainActor () -> Bool
@@ -161,7 +162,13 @@ private final class AppComposition {
     init() {
         let actionRelay = AppCommandActionRelay()
         let onboardingPreferenceStore = OnboardingPreferenceStore()
-        let webSession = NotionWebSession()
+        let overlayAppearanceController = PanelOverlayAppearanceController()
+        let webSession = NotionWebSession(
+            compactPiPModeEnabled: overlayAppearanceController.preferences.compactPiPModeEnabled
+        )
+        overlayAppearanceController.onCompactPiPModeChange = { [weak webSession] enabled in
+            webSession?.setCompactPiPModeEnabled(enabled)
+        }
         #if PERCH_DEVELOPER
         developerTools = DeveloperToolsController(webSession: webSession)
         #endif
@@ -234,6 +241,7 @@ private final class AppComposition {
             onReturnToNotion: { actionRelay.returnToNotionPage() },
             panelSizeController: panelSizeController,
             panelPositionController: panelPositionController,
+            overlayAppearanceController: overlayAppearanceController,
             agentStreamController: agentStreamController,
             stashHandle: stashHandle
         )
@@ -293,6 +301,8 @@ private final class AppComposition {
                 panelSizeController: panelSizeController,
                 launchAtLoginService: LaunchAtLoginService(),
                 agentStreamingService: agentStreamingService,
+                overlayAppearanceController: overlayAppearanceController,
+                webSession: webSession,
                 closeRequestHandler: closeHandler
             )
         }
@@ -346,7 +356,8 @@ private final class AppComposition {
         let statusItemController = StatusItemController(
             runtime: runtime,
             commandModel: commandModel,
-            panelSizeController: panelSizeController
+            panelSizeController: panelSizeController,
+            overlayAppearanceController: overlayAppearanceController
         )
         runtime.publishStatusItemSession(
             sessionState: webSession.state,
@@ -386,6 +397,7 @@ private final class AppComposition {
         self.updaterController = updaterController
         self.panelSizeController = panelSizeController
         self.panelPositionController = panelPositionController
+        self.overlayAppearanceController = overlayAppearanceController
         self.webSession = webSession
         self.allowsBackgroundLaunchPrewarm = allowsBackgroundLaunchPrewarm
         self.agentStreamingService = agentStreamingService

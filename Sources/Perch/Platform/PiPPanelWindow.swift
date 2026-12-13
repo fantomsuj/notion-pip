@@ -9,6 +9,12 @@ protocol PiPPanelWindow: AnyObject {
     var isTrackpadMoveActive: Bool { get }
     var isInLiveResize: Bool { get }
     var onClose: (@MainActor () -> Void)? { get set }
+    var onFocusChange: (@MainActor (Bool) -> Void)? { get set }
+    var onPointerHoverChange: (@MainActor (Bool) -> Void)? { get set }
+    func applyOverlayPresentation(
+        _ presentation: PanelOverlayPresentation,
+        animated: Bool
+    )
     func present()
     func presentFromStash(
         placement: PanelStashPlacement,
@@ -43,6 +49,21 @@ protocol PiPPanelWindow: AnyObject {
 extension PiPPanelWindow {
     var isTrackpadMoveActive: Bool { false }
     var isInLiveResize: Bool { false }
+
+    var onFocusChange: (@MainActor (Bool) -> Void)? {
+        get { nil }
+        set {}
+    }
+
+    var onPointerHoverChange: (@MainActor (Bool) -> Void)? {
+        get { nil }
+        set {}
+    }
+
+    func applyOverlayPresentation(
+        _: PanelOverlayPresentation,
+        animated _: Bool
+    ) {}
 
     func cancelPendingStashDismissal() {}
 
