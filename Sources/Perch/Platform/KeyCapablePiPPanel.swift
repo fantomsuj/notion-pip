@@ -17,8 +17,40 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
     private var locateHaloTask: Task<Void, Never>?
     private var locateHaloPanel: NSPanel?
     private let topEdgeTrackpadMoveController = TopEdgeTrackpadMoveController()
+    private var overlayPresentation: PanelOverlayPresentation = .standard
+    private var pointerHoverTrackingArea: NSTrackingArea?
 
     var onClose: (@MainActor () -> Void)?
+    var onFocusChange: (@MainActor (Bool) -> Void)?
+    var onPointerHoverChange: (@MainActor (Bool) -> Void)?
+    var zoomInAction: (@MainActor () -> Void)?
+    var zoomOutAction: (@MainActor () -> Void)?
+    var resetZoomAction: (@MainActor () -> Void)?
+    var canZoomProvider: (@MainActor () -> Bool)?
+    var currentZoomProvider: (@MainActor () -> Double)?
+    var toggleCompactPiPModeAction: (@MainActor () -> Void)?
+    var isCompactPiPModeEnabledProvider: (@MainActor () -> Bool)?
+    var toggleGhostModeAction: (@MainActor () -> Void)?
+    var isGhostModeEnabledProvider: (@MainActor () -> Bool)?
+
+    override var contentView: NSView? {
+        didSet {
+            if let oldView = oldValue, let pointerHoverTrackingArea {
+                oldView.removeTrackingArea(pointerHoverTrackingArea)
+                self.pointerHoverTrackingArea = nil
+            }
+            if let newView = contentView {
+                let trackingArea = NSTrackingArea(
+                    rect: .zero,
+                    options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                    owner: self,
+                    userInfo: nil
+                )
+                newView.addTrackingArea(trackingArea)
+                pointerHoverTrackingArea = trackingArea
+            }
+        }
+    }
 
     var isExpanded: Bool {
         styleMask.contains(.fullScreen) || isZoomed
@@ -34,6 +66,111 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
 
     override var canBecomeKey: Bool {
         true
+    }
+
+    override func becomeKey() {
+        super.becomeKey()
+        onFocusChange?(true)
+    }
+
+    override func resignKey() {
+        super.resignKey()
+        onFocusChange?(false)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        onPointerHoverChange?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        onPointerHoverChange?(false)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown, handleOverlayKeyEquivalent(event) {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    private func handleOverlayKeyEquivalent(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+
+        if flags == .command || flags == [.command, .shift] {
+            switch chars {
+            case "=", "+":
+                guard canZoomProvider?() == true else { return false }
+                perchZoomIn(nil)
+                return true
+            case "-", "_":
+                guard flags == .command, canZoomProvider?() == true else { return false }
+                perchZoomOut(nil)
+                return true
+            case "0":
+                guard flags == .command, canZoomProvider?() == true else { return false }
+                perchResetZoom(nil)
+                return true
+            default:
+                break
+            }
+        }
+
+        if flags == [.command, .option], chars == "g", toggleGhostModeAction != nil, isVisible {
+            perchToggleGhostMode(nil)
+            return true
+        }
+
+        return false
+    }
+
+    @objc func perchZoomIn(_ sender: Any?) {
+        zoomInAction?()
+    }
+
+    @objc func perchZoomOut(_ sender: Any?) {
+        zoomOutAction?()
+    }
+
+    @objc func perchResetZoom(_ sender: Any?) {
+        resetZoomAction?()
+    }
+
+    @objc func perchToggleCompactPiPMode(_ sender: Any?) {
+        toggleCompactPiPModeAction?()
+    }
+
+    @objc func perchToggleGhostMode(_ sender: Any?) {
+        toggleGhostModeAction?()
+    }
+
+    func applyOverlayPresentation(
+        _ presentation: PanelOverlayPresentation,
+        animated: Bool
+    ) {
+        overlayPresentation = presentation
+        if spaceTransitionTask != nil || spaceTransitionSavedIgnoresMouseEvents != nil {
+            spaceTransitionSavedIgnoresMouseEvents = presentation.ignoresMouseEvents
+        } else if ignoresMouseEvents != presentation.ignoresMouseEvents {
+            ignoresMouseEvents = presentation.ignoresMouseEvents
+        }
+
+        let targetAlpha = presentation.targetOpacity
+        guard abs(alphaValue - targetAlpha) >= 0.001 else { return }
+        guard animated,
+              isVisible,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        else {
+            alphaValue = targetAlpha
+            return
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = MotionTokens.Duration.quick
+            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            animator().alphaValue = targetAlpha
+        }
     }
 
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
@@ -276,7 +413,7 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
         if frame != restoredFrame {
             setFrame(restoredFrame, display: false)
         }
-        alphaValue = 1
+        alphaValue = overlayPresentation.targetOpacity
         let startTransform = Self.stashLayerTransform(
             from: restoredFrame,
             to: transitionFrame
@@ -300,7 +437,7 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
             }
             self.resetStashLayerAppearance()
             self.unfreezeContent()
-            self.alphaValue = 1
+            self.alphaValue = self.overlayPresentation.targetOpacity
             completion()
         }
     }
@@ -312,7 +449,7 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
         if self.frame != frame {
             setFrame(frame, display: false)
         }
-        alphaValue = 1
+        alphaValue = overlayPresentation.targetOpacity
         if !isVisible {
             orderFrontRegardless()
         }
@@ -398,7 +535,7 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
         resetStashLayerAppearance()
         guard let pendingStashOriginalFrame else {
             unfreezeContent()
-            alphaValue = 1
+            alphaValue = overlayPresentation.targetOpacity
             return
         }
         self.pendingStashOriginalFrame = nil
@@ -406,7 +543,7 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
             setFrame(pendingStashOriginalFrame, display: false)
         }
         unfreezeContent()
-        alphaValue = 1
+        alphaValue = overlayPresentation.targetOpacity
     }
 
     private var contentContainer: PanelContentContainerView? {
@@ -548,7 +685,7 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
                 self.setFrame(restoreFrame, display: false)
             }
             self.unfreezeContent()
-            self.alphaValue = 1
+            self.alphaValue = self.overlayPresentation.targetOpacity
             completion()
         }
     }
@@ -662,5 +799,32 @@ private struct LocateHaloView: View {
             .shadow(color: Color.primary.opacity(0.24), radius: 7)
             .padding(10)
             .accessibilityHidden(true)
+    }
+}
+
+extension KeyCapablePiPPanel {
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(perchZoomIn(_:)):
+            guard canZoomProvider?() == true else { return false }
+            let zoom = currentZoomProvider?() ?? PageZoomPolicy.defaultZoom
+            return zoom < PageZoomPolicy.maximumZoom - PageZoomPolicy.equalityTolerance
+        case #selector(perchZoomOut(_:)):
+            guard canZoomProvider?() == true else { return false }
+            let zoom = currentZoomProvider?() ?? PageZoomPolicy.defaultZoom
+            return zoom > PageZoomPolicy.minimumZoom + PageZoomPolicy.equalityTolerance
+        case #selector(perchResetZoom(_:)):
+            guard canZoomProvider?() == true else { return false }
+            let zoom = currentZoomProvider?() ?? PageZoomPolicy.defaultZoom
+            return !PageZoomPolicy.isDefault(zoom)
+        case #selector(perchToggleCompactPiPMode(_:)):
+            menuItem.state = isCompactPiPModeEnabledProvider?() == true ? .on : .off
+            return toggleCompactPiPModeAction != nil
+        case #selector(perchToggleGhostMode(_:)):
+            menuItem.state = isGhostModeEnabledProvider?() == true ? .on : .off
+            return toggleGhostModeAction != nil && isVisible
+        default:
+            return super.validateMenuItem(menuItem)
+        }
     }
 }

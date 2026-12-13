@@ -30,6 +30,7 @@ ISOLATED_SUITES=(
   NotionContentBlockingRulesTests
   NotionEditorSelectionTests
   NotionWebSessionTests
+  PageZoomTests
   PiPChromeViewTests
   PiPPanelGeometryTests
   WebNavigationDestinationTests

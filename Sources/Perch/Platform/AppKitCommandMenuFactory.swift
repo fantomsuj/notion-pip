@@ -4,15 +4,19 @@ import AppKit
 enum AppKitCommandMenuFactory {
     static let resetPanelSizeMarker = "panel-size:reset"
     static let managePanelSizesMarker = "panel-size:manage"
+    static let toggleGhostModeMarker = "overlay:ghost-mode"
+    static let toggleCompactPiPModeMarker = "overlay:compact-pip"
 
     static func makeStatusItemMenu(
         commandModel: AppCommandModel,
         contextualCommand: StatusMenuContextCommand,
-        panelSizeController: PanelSizeController? = nil
+        panelSizeController: PanelSizeController? = nil,
+        overlayAppearanceController: PanelOverlayAppearanceController? = nil
     ) -> NSMenu {
         let menu = make(
             commandModel: commandModel,
-            panelSizeController: panelSizeController
+            panelSizeController: panelSizeController,
+            overlayAppearanceController: overlayAppearanceController
         )
         menu.insertItem(.separator(), at: 0)
         let contextualItem = NSMenuItem(
@@ -27,7 +31,8 @@ enum AppKitCommandMenuFactory {
 
     static func make(
         commandModel: AppCommandModel,
-        panelSizeController: PanelSizeController? = nil
+        panelSizeController: PanelSizeController? = nil,
+        overlayAppearanceController: PanelOverlayAppearanceController? = nil
     ) -> NSMenu {
         let menu = NSMenu(title: "Perch")
         menu.autoenablesItems = false
@@ -46,6 +51,30 @@ enum AppKitCommandMenuFactory {
                 item.tag = command.id.rawValue
                 menu.addItem(item)
             }
+        }
+        if let overlayAppearanceController {
+            menu.addItem(.separator())
+            let compactItem = NSMenuItem(
+                title: "Compact PiP Layout",
+                action: nil,
+                keyEquivalent: ""
+            )
+            compactItem.isEnabled = true
+            compactItem.state = overlayAppearanceController.preferences.compactPiPModeEnabled
+                ? .on : .off
+            compactItem.representedObject = toggleCompactPiPModeMarker
+            menu.addItem(compactItem)
+
+            let ghostItem = NSMenuItem(
+                title: "Ghost Mode",
+                action: nil,
+                keyEquivalent: "g"
+            )
+            ghostItem.keyEquivalentModifierMask = [.command, .option]
+            ghostItem.isEnabled = overlayAppearanceController.isPanelVisible
+            ghostItem.state = overlayAppearanceController.isGhostModeEnabled ? .on : .off
+            ghostItem.representedObject = toggleGhostModeMarker
+            menu.addItem(ghostItem)
         }
         if let panelSizeController {
             menu.addItem(.separator())

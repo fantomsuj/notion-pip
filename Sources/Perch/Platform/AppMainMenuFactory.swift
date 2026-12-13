@@ -23,6 +23,44 @@ enum AppMainMenuFactory {
                 keyEquivalent: "r"
             )
         )
+        menu.addItem(.separator())
+        menu.addItem(
+            command(
+                title: "Actual Size",
+                action: NSSelectorFromString("perchResetZoom:"),
+                keyEquivalent: "0"
+            )
+        )
+        menu.addItem(
+            command(
+                title: "Zoom In",
+                action: NSSelectorFromString("perchZoomIn:"),
+                keyEquivalent: "+"
+            )
+        )
+        menu.addItem(
+            command(
+                title: "Zoom Out",
+                action: NSSelectorFromString("perchZoomOut:"),
+                keyEquivalent: "-"
+            )
+        )
+        menu.addItem(.separator())
+        menu.addItem(
+            command(
+                title: "Compact PiP Layout",
+                action: NSSelectorFromString("perchToggleCompactPiPMode:"),
+                keyEquivalent: ""
+            )
+        )
+        menu.addItem(
+            command(
+                title: "Ghost Mode",
+                action: NSSelectorFromString("perchToggleGhostMode:"),
+                keyEquivalent: "g",
+                modifiers: [.command, .option]
+            )
+        )
         return menu
     }
 

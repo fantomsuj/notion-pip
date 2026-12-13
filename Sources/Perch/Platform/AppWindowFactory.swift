@@ -48,6 +48,8 @@ enum AppWindowFactory {
         panelSizeController: PanelSizeController,
         launchAtLoginService: LaunchAtLoginService,
         agentStreamingService: AgentStreamingService,
+        overlayAppearanceController: PanelOverlayAppearanceController? = nil,
+        webSession: NotionWebSession? = nil,
         closeRequestHandler: @escaping @MainActor () -> Void
     ) -> AppWindowPresenter {
         AppWindowPresenter(
@@ -59,7 +61,9 @@ enum AppWindowFactory {
                         runtime: runtime,
                         panelSizeController: panelSizeController,
                         launchAtLoginService: launchAtLoginService,
-                        agentStreamingService: agentStreamingService
+                        agentStreamingService: agentStreamingService,
+                        overlayAppearanceController: overlayAppearanceController,
+                        webSession: webSession
                     )
                 )
             ),

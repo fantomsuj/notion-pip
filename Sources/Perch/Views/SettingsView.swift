@@ -13,6 +13,24 @@ struct SettingsView: View {
     @ObservedObject var panelSizeController: PanelSizeController
     @ObservedObject var launchAtLoginService: LaunchAtLoginService
     @ObservedObject var agentStreamingService: AgentStreamingService
+    let overlayAppearanceController: PanelOverlayAppearanceController?
+    let webSession: NotionWebSession?
+
+    init(
+        runtime: AppRuntime,
+        panelSizeController: PanelSizeController,
+        launchAtLoginService: LaunchAtLoginService,
+        agentStreamingService: AgentStreamingService,
+        overlayAppearanceController: PanelOverlayAppearanceController? = nil,
+        webSession: NotionWebSession? = nil
+    ) {
+        self.runtime = runtime
+        self.panelSizeController = panelSizeController
+        self.launchAtLoginService = launchAtLoginService
+        self.agentStreamingService = agentStreamingService
+        self.overlayAppearanceController = overlayAppearanceController
+        self.webSession = webSession
+    }
 
     var body: some View {
         ScrollView {
@@ -41,6 +59,13 @@ struct SettingsView: View {
 
                 Section("Panel Sizes") {
                     PanelSizeSettingsView(controller: panelSizeController)
+                }
+
+                if let overlayAppearanceController, let webSession {
+                    ReferenceOverlaySettingsView(
+                        controller: overlayAppearanceController,
+                        webSession: webSession
+                    )
                 }
 
                 Section("Global Shortcut") {

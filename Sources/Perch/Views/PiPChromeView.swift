@@ -167,9 +167,11 @@ struct PiPChromeView: View {
     @State private var reloadFeedbackPending = false
     @State private var reloadSuccessHoldExpiresAt: Date?
     @State private var failedLoadShakeToken = 0
+    @State private var zoomIndicatorVisible = false
     let commandModel: AppCommandModel
     let panelSizeController: PanelSizeController?
     let panelPositionController: PanelPositionController?
+    let overlayAppearanceController: PanelOverlayAppearanceController?
     let onReloadSavedPin: () -> Void
     let onStash: () -> Void
     let onReturnToNotion: () -> Void
@@ -217,6 +219,7 @@ struct PiPChromeView: View {
         commandModel: AppCommandModel = .noOp,
         panelSizeController: PanelSizeController? = nil,
         panelPositionController: PanelPositionController? = nil,
+        overlayAppearanceController: PanelOverlayAppearanceController? = nil,
         agentStreamController: AgentStreamController? = nil,
         onReloadSavedPin: @escaping () -> Void = {},
         onStash: @escaping () -> Void = {},
@@ -226,6 +229,7 @@ struct PiPChromeView: View {
         self.commandModel = commandModel
         self.panelSizeController = panelSizeController
         self.panelPositionController = panelPositionController
+        self.overlayAppearanceController = overlayAppearanceController
         self.agentStreamController =
             agentStreamController
             ?? AgentStreamController(target: webSession, notifier: AgentStreamNotifierNoOp())
@@ -318,6 +322,29 @@ struct PiPChromeView: View {
         .disablesAnimationOnColorSchemeChange()
         .overlay(alignment: .bottomLeading) {
             AgentStreamOverlayView(controller: agentStreamController)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            VStack(alignment: .trailing, spacing: DesignTokens.Spacing.compact) {
+                if zoomIndicatorVisible {
+                    PiPZoomBadgeView(zoom: webSession.currentPageZoom)
+                        .transition(.opacity)
+                }
+                if let overlayAppearanceController {
+                    PiPGhostIndicatorView(controller: overlayAppearanceController)
+                }
+            }
+            .padding(DesignTokens.Spacing.control)
+            .animation(
+                reduceMotion ? nil : .easeInOut(duration: MotionTokens.Duration.quick),
+                value: zoomIndicatorVisible
+            )
+        }
+        .task(id: webSession.zoomFeedbackToken) {
+            guard webSession.zoomFeedbackToken > 0 else { return }
+            zoomIndicatorVisible = true
+            try? await Task.sleep(for: .milliseconds(1_100))
+            guard !Task.isCancelled else { return }
+            zoomIndicatorVisible = false
         }
         .overlay(alignment: .topTrailing) {
             ZStack(alignment: .topTrailing) {
@@ -496,9 +523,14 @@ struct PiPChromeView: View {
             .accessibilityLabel(destinationChrome.openInBrowserAccessibilityLabel)
             .help(destinationChrome.openInBrowserHelp)
 
+            if let overlayAppearanceController {
+                PiPGhostModeToolbarButton(controller: overlayAppearanceController)
+            }
+
             PiPAppCommandMenu(
                 commandModel: commandModel,
-                panelSizeController: panelSizeController
+                panelSizeController: panelSizeController,
+                overlayAppearanceController: overlayAppearanceController
             )
 
             Button(action: onStash) {
@@ -631,6 +663,101 @@ enum PiPStatusBannerKind: Equatable {
         } else {
             return nil
         }
+    }
+}
+
+private struct PiPGhostModeToolbarButton: View {
+    @ObservedObject var controller: PanelOverlayAppearanceController
+
+    var body: some View {
+        Button {
+            controller.toggleGhostMode()
+        } label: {
+            Image(systemName: "rectangle.dashed")
+                .frame(
+                    width: PanelCornerControls.minimumHitTarget,
+                    height: PanelCornerControls.minimumHitTarget
+                )
+                .contentShape(Rectangle())
+        }
+        .chromePressStyle()
+        .foregroundStyle(
+            controller.isGhostModeEnabled
+                ? DesignTokens.Colors.action
+                : DesignTokens.Colors.primaryText
+        )
+        .accessibilityLabel(
+            controller.isGhostModeEnabled
+                ? "Exit Ghost Mode"
+                : "Enable Ghost Mode (click-through)"
+        )
+        .help(
+            controller.isGhostModeEnabled
+                ? "Exit Ghost Mode (⌥⌘G)"
+                : "Ghost Mode: let clicks pass through Perch (⌥⌘G)"
+        )
+    }
+}
+
+private struct PiPGhostIndicatorView: View {
+    @ObservedObject var controller: PanelOverlayAppearanceController
+
+    var body: some View {
+        if controller.presentation.showsGhostIndicator {
+            HStack(spacing: DesignTokens.Spacing.compact) {
+                Image(systemName: "rectangle.dashed")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(DesignTokens.Colors.action)
+                if controller.presentation.isTemporarilyEngagedFromGhost {
+                    Text("Ghost paused")
+                        .font(.caption2.weight(.medium))
+                    Button("Exit") {
+                        controller.exitGhostModeAndInteract()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.mini)
+                    .accessibilityLabel("Exit Ghost Mode")
+                } else {
+                    Text("Ghost · Hold ⌥")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(DesignTokens.Colors.secondaryText)
+                }
+            }
+            .padding(.horizontal, DesignTokens.Spacing.control)
+            .padding(.vertical, DesignTokens.Spacing.compact)
+            .background(
+                .regularMaterial,
+                in: Capsule()
+            )
+            .overlay {
+                Capsule()
+                    .stroke(DesignTokens.Colors.border.opacity(0.6), lineWidth: 0.5)
+            }
+            .allowsHitTesting(controller.presentation.isTemporarilyEngagedFromGhost)
+            .accessibilityElement(children: .contain)
+        }
+    }
+}
+
+private struct PiPZoomBadgeView: View {
+    let zoom: Double
+
+    var body: some View {
+        Text(PageZoomPolicy.percentageLabel(for: zoom))
+            .font(.caption.monospacedDigit().weight(.medium))
+            .foregroundStyle(DesignTokens.Colors.primaryText)
+            .padding(.horizontal, DesignTokens.Spacing.control)
+            .padding(.vertical, DesignTokens.Spacing.compact)
+            .background(
+                .regularMaterial,
+                in: Capsule()
+            )
+            .overlay {
+                Capsule()
+                    .stroke(DesignTokens.Colors.border.opacity(0.6), lineWidth: 0.5)
+            }
+            .allowsHitTesting(false)
+            .accessibilityLabel("Page zoom \(PageZoomPolicy.percentageLabel(for: zoom))")
     }
 }
 

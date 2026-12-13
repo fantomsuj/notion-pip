@@ -44,6 +44,7 @@ final class StatusItemController: NSObject {
     private let runtime: AppRuntime
     private let commandModel: AppCommandModel
     private let panelSizeController: PanelSizeController?
+    private let overlayAppearanceController: PanelOverlayAppearanceController?
     private let reducesMotion: @MainActor () -> Bool
     private var cancellables = Set<AnyCancellable>()
     private var currentGlyph: StatusItemGlyph?
@@ -74,6 +75,7 @@ final class StatusItemController: NSObject {
         runtime: AppRuntime,
         commandModel: AppCommandModel,
         panelSizeController: PanelSizeController? = nil,
+        overlayAppearanceController: PanelOverlayAppearanceController? = nil,
         statusBar: NSStatusBar = .system,
         reducesMotion: @escaping @MainActor () -> Bool = {
             NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -83,6 +85,7 @@ final class StatusItemController: NSObject {
         self.runtime = runtime
         self.commandModel = commandModel
         self.panelSizeController = panelSizeController
+        self.overlayAppearanceController = overlayAppearanceController
         self.reducesMotion = reducesMotion
         super.init()
 
@@ -234,7 +237,8 @@ final class StatusItemController: NSObject {
         let menu = AppKitCommandMenuFactory.makeStatusItemMenu(
             commandModel: commandModel,
             contextualCommand: runtime.statusMenuContextCommand,
-            panelSizeController: panelSizeController
+            panelSizeController: panelSizeController,
+            overlayAppearanceController: overlayAppearanceController
         )
         configureActions(in: menu)
         menu.popUp(
@@ -259,6 +263,16 @@ final class StatusItemController: NSObject {
             {
                 item.target = self
                 item.action = #selector(managePanelSizes(_:))
+            } else if item.representedObject as? String
+                == AppKitCommandMenuFactory.toggleGhostModeMarker
+            {
+                item.target = self
+                item.action = #selector(toggleGhostMode(_:))
+            } else if item.representedObject as? String
+                == AppKitCommandMenuFactory.toggleCompactPiPModeMarker
+            {
+                item.target = self
+                item.action = #selector(toggleCompactPiPMode(_:))
             } else if StatusMenuContextCommand(menuItemTag: item.tag) != nil {
                 item.target = self
                 item.action = #selector(performContextualCommand(_:))
@@ -303,6 +317,16 @@ final class StatusItemController: NSObject {
     @objc
     private func managePanelSizes(_ sender: NSMenuItem) {
         panelSizeController?.managePanelSizes()
+    }
+
+    @objc
+    private func toggleGhostMode(_ sender: NSMenuItem) {
+        overlayAppearanceController?.toggleGhostMode()
+    }
+
+    @objc
+    private func toggleCompactPiPMode(_ sender: NSMenuItem) {
+        overlayAppearanceController?.toggleCompactPiPMode()
     }
 
     @objc
