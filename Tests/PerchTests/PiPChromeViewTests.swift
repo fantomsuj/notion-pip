@@ -291,6 +291,33 @@ final class PiPChromeViewTests: XCTestCase {
         XCTAssertEqual(invocationCount, 1)
     }
 
+    func testShowsColdWakeSnapshotReflectsSessionSnapshotState() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+        let store = NotionPageSnapshotStore(directoryURL: tempDir)
+        let snapshot = NSImage(size: NSSize(width: 100, height: 80))
+        snapshot.lockFocus()
+        NSColor.systemBlue.setFill()
+        NSRect(x: 0, y: 0, width: 100, height: 80).fill()
+        snapshot.unlockFocus()
+
+        let page = try NotionPageReference(
+            validating: try XCTUnwrap(URL(string: "https://www.notion.so/Roadmap-0123456789abcdef0123456789abcdef"))
+        )
+        store.store(snapshot, for: page.pageID)
+        let session = NotionWebSession(
+            loadRequest: { _, _ in },
+            snapshotStore: store
+        )
+
+        XCTAssertFalse(PiPChromeView.showsColdWakeSnapshot(for: session))
+        session.activate(page: page)
+        XCTAssertTrue(PiPChromeView.showsColdWakeSnapshot(for: session))
+    }
+
 }
 
 @MainActor

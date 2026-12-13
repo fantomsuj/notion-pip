@@ -1,3 +1,4 @@
+import Combine
 @testable import Perch
 import XCTest
 
@@ -13,7 +14,7 @@ final class NotionWebLifecycleControllerTests: XCTestCase {
 
         XCTAssertEqual(controller.visibility, .hidden)
         XCTAssertEqual(controller.state, .suspended)
-        XCTAssertFalse(controller.shouldHostWebView(hasWebView: true))
+        XCTAssertTrue(controller.shouldHostWebView(hasWebView: true))
         XCTAssertEqual(evictionCount, 0)
 
         XCTAssertTrue(controller.requestEvictionIfEligible())
@@ -55,6 +56,34 @@ final class NotionWebLifecycleControllerTests: XCTestCase {
         XCTAssertEqual(evictionCount, 1)
     }
 
+    func testMemoryFootprintHighWaterEvictsWhenExceedingThreshold() {
+        var evictionCount = 0
+        var memoryActions: [@MainActor () -> Void] = []
+        let state = FootprintBox(bytes: 400 * 1024 * 1024)
+        let controller = NotionWebLifecycleController(
+            initialState: .active,
+            memoryCheckInterval: 900,
+            memoryHighWaterBytes: 900 * 1024 * 1024,
+            scheduleMemoryCheck: { _, action in
+                memoryActions.append(action)
+                return AnyCancellable {}
+            },
+            readMemoryFootprintBytes: { state.bytes }
+        )
+        controller.onEvictionRequested = { evictionCount += 1 }
+        controller.panelDidHide()
+        controller.suspend(hasWebView: true)
+
+        XCTAssertEqual(memoryActions.count, 1)
+        memoryActions.last?()
+        XCTAssertEqual(evictionCount, 0)
+        XCTAssertEqual(memoryActions.count, 2)
+
+        state.bytes = 950 * 1024 * 1024
+        memoryActions.last?()
+        XCTAssertEqual(evictionCount, 1)
+    }
+
     func testShowingWithoutRetainedViewRequestsActivePageLoad() {
         let controller = NotionWebLifecycleController(initialState: .suspended)
         controller.panelDidHide()
@@ -63,5 +92,14 @@ final class NotionWebLifecycleControllerTests: XCTestCase {
             controller.panelDidShow(hasWebView: false, hasActivePage: true),
             .loadActivePage
         )
+    }
+}
+
+@MainActor
+private final class FootprintBox {
+    var bytes: UInt64?
+
+    init(bytes: UInt64?) {
+        self.bytes = bytes
     }
 }

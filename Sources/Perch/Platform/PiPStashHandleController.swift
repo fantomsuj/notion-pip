@@ -57,6 +57,11 @@ final class PiPStashHandleController: PiPStashHandle {
     }
 
     var onShelfFocusChange: (@MainActor (Bool) -> Void)?
+    private var onPrewarmIntent: (@MainActor () -> Void)?
+
+    func setPrewarmHandler(_ handler: (@MainActor () -> Void)?) {
+        onPrewarmIntent = handler
+    }
 
     func configurePullRevealTravel(_ travel: CGFloat) {
         pullRevealTravel = max(travel, 1)
@@ -337,6 +342,7 @@ final class PiPStashHandleController: PiPStashHandle {
         isHandleHovered = isHovering
         guard activeDrop == nil else { return }
         if isHovering {
+            onPrewarmIntent?()
             cancelShelfDismissal()
             requestShelf(requestsFocus: false)
         } else {
@@ -377,6 +383,7 @@ final class PiPStashHandleController: PiPStashHandle {
     }
 
     func updatePullReveal(inwardDistance: CGFloat) {
+        onPrewarmIntent?()
         dismissShelf()
         onPullRevealChange?(inwardDistance)
         handlePanel.orderFrontRegardless()

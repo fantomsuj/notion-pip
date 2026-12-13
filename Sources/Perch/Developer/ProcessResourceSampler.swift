@@ -1,4 +1,3 @@
-#if PERCH_DEVELOPER
 import Darwin
 import Foundation
 import WebKit
@@ -13,6 +12,7 @@ struct ProcessResourceReading: Equatable, Sendable {
     let uptimeNanoseconds: UInt64
 }
 
+#if PERCH_DEVELOPER
 /// A process's memory and its CPU use since the previous reading.
 struct ProcessResourceSample: Equatable, Sendable {
     let footprintBytes: UInt64
@@ -20,6 +20,7 @@ struct ProcessResourceSample: Equatable, Sendable {
     /// process has been read twice.
     let cpuPercent: Double?
 }
+#endif
 
 enum ProcessResourceReader {
     /// Reads `pid`'s counters, or returns `nil` when the process is gone or macOS
@@ -42,6 +43,7 @@ enum ProcessResourceReader {
         )
     }
 
+#if PERCH_DEVELOPER
     static func cpuPercent(
         from previous: ProcessResourceReading,
         to current: ProcessResourceReading
@@ -55,6 +57,7 @@ enum ProcessResourceReader {
         let cpu = Double(current.cpuTimeNanoseconds - previous.cpuTimeNanoseconds)
         return cpu / wall * 100
     }
+#endif
 
     private static let timebase: (numerator: UInt64, denominator: UInt64) = {
         var info = mach_timebase_info_data_t()
@@ -71,6 +74,7 @@ enum ProcessResourceReader {
     }
 }
 
+#if PERCH_DEVELOPER
 /// Turns successive readings into samples with a CPU percentage.
 struct ProcessResourceTracker {
     private var previousReadings: [pid_t: ProcessResourceReading] = [:]
@@ -94,13 +98,14 @@ struct ProcessResourceTracker {
         return samples
     }
 }
+#endif
 
 @MainActor
 enum WebContentProcessIdentifier {
     /// The pid of the WebKit content process that renders `webView`.
     ///
-    /// `_webProcessIdentifier` is WebKit SPI. Only developer builds compile this,
-    /// and it checks that WebKit still responds before asking.
+    /// `_webProcessIdentifier` is WebKit SPI. We check that WebKit still
+    /// responds before asking and fall back to `nil` if unavailable.
     static func read(from webView: WKWebView) -> pid_t? {
         let key = "_webProcessIdentifier"
         guard webView.responds(to: NSSelectorFromString(key)),
@@ -112,4 +117,3 @@ enum WebContentProcessIdentifier {
         return pid > 0 ? pid : nil
     }
 }
-#endif

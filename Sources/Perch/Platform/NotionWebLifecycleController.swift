@@ -29,17 +29,31 @@ final class NotionWebLifecycleController: ObservableObject {
 
     private let idleDelay: TimeInterval
     private let scheduleEviction: NotionWebEvictionScheduler
+    private let memoryCheckInterval: TimeInterval
+    private let memoryHighWaterBytes: UInt64
+    private let scheduleMemoryCheck: NotionWebEvictionScheduler
+    private let readMemoryFootprintBytes: @MainActor () -> UInt64?
     private var idleTimer: AnyCancellable?
+    private var memoryCheckTimer: AnyCancellable?
     private var idleGeneration: UInt = 0
 
     init(
         initialState: NotionWebSessionState = .unloaded,
         idleDelay: TimeInterval = NotionWebSession.hiddenIdleEvictionDelay,
         scheduleEviction: @escaping NotionWebEvictionScheduler =
-            NotionWebSession.scheduleOnMainActor(after:action:)
+            NotionWebSession.scheduleOnMainActor(after:action:),
+        memoryCheckInterval: TimeInterval = NotionWebSession.hiddenMemoryCheckInterval,
+        memoryHighWaterBytes: UInt64 = NotionWebSession.hiddenMemoryHighWaterBytes,
+        scheduleMemoryCheck: @escaping NotionWebEvictionScheduler =
+            NotionWebSession.scheduleOnMainActor(after:action:),
+        readMemoryFootprintBytes: @escaping @MainActor () -> UInt64? = { nil }
     ) {
         self.idleDelay = idleDelay
         self.scheduleEviction = scheduleEviction
+        self.memoryCheckInterval = memoryCheckInterval
+        self.memoryHighWaterBytes = memoryHighWaterBytes
+        self.scheduleMemoryCheck = scheduleMemoryCheck
+        self.readMemoryFootprintBytes = readMemoryFootprintBytes
         state = initialState
     }
 
@@ -47,8 +61,10 @@ final class NotionWebLifecycleController: ObservableObject {
         visibility == .visible
     }
 
+    /// Keep a retained `WKWebView` mounted in the ordered-out panel while stashed
+    /// so WebKit does not tear down its layer tree on every hide/show cycle.
     func shouldHostWebView(hasWebView: Bool) -> Bool {
-        isVisible && state != .suspended && hasWebView
+        hasWebView && state != .unloaded
     }
 
     func setState(_ state: NotionWebSessionState) {
@@ -97,6 +113,7 @@ final class NotionWebLifecycleController: ObservableObject {
         stateBeforeSuspension = state
         state = .suspended
         scheduleIdleEviction()
+        scheduleMemoryFootprintCheck()
         return true
     }
 
@@ -107,7 +124,7 @@ final class NotionWebLifecycleController: ObservableObject {
         let generation = idleGeneration
         idleTimer = scheduleEviction(idleDelay) { [weak self] in
             guard let self, self.idleGeneration == generation else { return }
-            self.cancelIdleEviction()
+            self.idleTimer = nil
             if self.evictionIsProtected {
                 self.scheduleIdleEviction()
             } else {
@@ -116,10 +133,29 @@ final class NotionWebLifecycleController: ObservableObject {
         }
     }
 
+    private func scheduleMemoryFootprintCheck() {
+        guard !isVisible, state == .suspended, memoryCheckInterval > 0 else { return }
+        let generation = idleGeneration
+        memoryCheckTimer = scheduleMemoryCheck(memoryCheckInterval) { [weak self] in
+            guard let self, self.idleGeneration == generation else { return }
+            self.memoryCheckTimer = nil
+            guard !self.isVisible, self.state == .suspended else { return }
+            if !self.evictionIsProtected,
+               let footprintBytes = self.readMemoryFootprintBytes(),
+               footprintBytes > self.memoryHighWaterBytes
+            {
+                self.requestEvictionIfEligible()
+            } else {
+                self.scheduleMemoryFootprintCheck()
+            }
+        }
+    }
+
     func cancelIdleEviction() {
-        guard idleTimer != nil else { return }
+        guard idleTimer != nil || memoryCheckTimer != nil else { return }
         idleGeneration &+= 1
         idleTimer = nil
+        memoryCheckTimer = nil
     }
 
     func setEvictionProtected(_ isProtected: Bool) {

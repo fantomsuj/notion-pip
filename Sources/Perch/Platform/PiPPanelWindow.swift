@@ -125,6 +125,7 @@ protocol PiPStashHandle: AnyObject {
     )
     func cancelSpaceTransition()
     func orderOut()
+    func setPrewarmHandler(_ handler: (@MainActor () -> Void)?)
 }
 
 enum PiPStashHandleEntrance: Equatable, Sendable {
@@ -164,6 +165,7 @@ extension PiPStashHandle {
     }
 
     func cancelSpaceTransition() {}
+    func setPrewarmHandler(_ handler: (@MainActor () -> Void)?) {}
 }
 
 enum PanelStashTransition {

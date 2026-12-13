@@ -981,7 +981,7 @@ final class NotionWebSessionTests: XCTestCase {
 
         XCTAssertEqual(session.state, .suspended)
         XCTAssertFalse(session.isTypingInPage)
-        XCTAssertNil(webView.superview)
+        XCTAssertTrue(webView.superview === container)
         XCTAssertEqual(pausedWebViews, [webView])
         XCTAssertTrue(session.webView === webView)
     }
@@ -1029,7 +1029,7 @@ final class NotionWebSessionTests: XCTestCase {
         captureCompletion?(.success(validSelectionSnapshotValue()))
 
         XCTAssertEqual(session.state, .suspended)
-        XCTAssertNil(webView.superview)
+        XCTAssertTrue(webView.superview === container)
 
         session.panelDidShow()
 
@@ -1309,7 +1309,7 @@ final class NotionWebSessionTests: XCTestCase {
         navigationDelegate.webView?(webView, didStartProvisionalNavigation: nil)
 
         XCTAssertEqual(session.state, .suspended)
-        XCTAssertNil(webView.superview)
+        XCTAssertTrue(webView.superview === container)
 
         recorder.captureCompletion?(.success(validSelectionSnapshotValue()))
         session.panelDidShow()
@@ -1580,7 +1580,7 @@ final class NotionWebSessionTests: XCTestCase {
         session.panelDidHide()
 
         XCTAssertEqual(scheduledIntervals, [NotionWebSession.hiddenIdleEvictionDelay])
-        XCTAssertEqual(NotionWebSession.hiddenIdleEvictionDelay, 600)
+        XCTAssertEqual(NotionWebSession.hiddenIdleEvictionDelay, 4 * 60 * 60)
         XCTAssertTrue(session.webView === webView)
 
         try XCTUnwrap(scheduledActions.last)()
@@ -1685,6 +1685,212 @@ final class NotionWebSessionTests: XCTestCase {
 
         XCTAssertNil(session.webView)
         XCTAssertEqual(session.state, .unloaded)
+    }
+
+    func testColdWakeSnapshotDisplaysUntilUsefulContentAndPrewarmWarmsEvictedSession() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+        let store = NotionPageSnapshotStore(directoryURL: tempDir)
+        let snapshot = NSImage(size: NSSize(width: 200, height: 120))
+        snapshot.lockFocus()
+        NSColor.systemBlue.setFill()
+        NSRect(x: 0, y: 0, width: 200, height: 120).fill()
+        snapshot.unlockFocus()
+
+        let page = try makePage(id: firstPageID, title: "Roadmap")
+        store.store(snapshot, for: page.pageID)
+
+        let documentID = UUID()
+        var loadedCount = 0
+        var fallbackActions: [@MainActor () -> Void] = []
+        let session = NotionWebSession(
+            loadRequest: { _, _ in loadedCount += 1 },
+            webViewFactory: { TrustedURLWebView(url: page.canonicalURL) },
+            interactionStateReader: { _ in nil },
+            selectionEvaluator: { _, _, completion in
+                completion(.success(NSNull()))
+            },
+            usefulContentDocumentIdentifierReader: { _, completion in
+                completion(documentID)
+            },
+            scheduleHiddenIdleEviction: { _, _ in AnyCancellable {} },
+            scheduleHiddenMemoryCheck: { _, _ in AnyCancellable {} },
+            snapshotStore: store,
+            scheduleColdWakeSnapshotFallback: { _, action in
+                fallbackActions.append(action)
+                return AnyCancellable {}
+            }
+        )
+        session.activate(page: page)
+        session.panelDidHide()
+        session.evictWarmWebView()
+        XCTAssertNil(session.webView)
+
+        // Pre-warming while hidden should not attach a visible snapshot overlay yet.
+        session.prewarmIfEvicted()
+        XCTAssertNotNil(session.webView)
+        XCTAssertEqual(loadedCount, 2)
+        XCTAssertEqual(session.state, .suspended)
+        XCTAssertNil(session.coldWakeSnapshotImage)
+
+        // Showing while a pre-warmed load is still in flight surfaces the snapshot
+        // lazily and keeps it across didFinish until useful-content reports ready.
+        session.panelDidShow()
+        XCTAssertEqual(session.state, .loading)
+        XCTAssertNotNil(session.coldWakeSnapshotImage)
+
+        let webView = try XCTUnwrap(session.webView)
+        session.webView(webView, didFinish: nil)
+        XCTAssertNotNil(session.coldWakeSnapshotImage)
+        XCTAssertEqual(fallbackActions.count, 1)
+
+        // Generation 1 (initial activate) -> 2 (evict remove) -> 3 (prewarm install).
+        session.handleUsefulContent(
+            NotionUsefulContentMessage(state: .ready, documentID: documentID),
+            from: webView,
+            generation: 3
+        )
+        XCTAssertNil(session.coldWakeSnapshotImage)
+
+        // If useful-content never fires after didFinish on a cold wake, the fallback
+        // timer clears the snapshot mask.
+        session.panelDidHide()
+        session.evictWarmWebView()
+        XCTAssertNil(session.webView)
+        session.panelDidShow()
+        XCTAssertNotNil(session.coldWakeSnapshotImage)
+        let secondWebView = try XCTUnwrap(session.webView)
+        session.webView(secondWebView, didFinish: nil)
+        XCTAssertNotNil(session.coldWakeSnapshotImage)
+        try XCTUnwrap(fallbackActions.last)()
+        XCTAssertNil(session.coldWakeSnapshotImage)
+    }
+
+    func testColdWakeSnapshotClearsOnEvictionCustomURLFinishAndDisplaysOnRendererRecovery() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+        let store = NotionPageSnapshotStore(directoryURL: tempDir)
+        let snapshot = NSImage(size: NSSize(width: 120, height: 80))
+        snapshot.lockFocus()
+        NSColor.systemOrange.setFill()
+        NSRect(x: 0, y: 0, width: 120, height: 80).fill()
+        snapshot.unlockFocus()
+
+        let page = try makePage(id: firstPageID, title: "Roadmap")
+        let customPin = try CustomPinnedURL(validatingString: "https://canvas.example.edu/courses/1")
+        store.store(snapshot, for: page.pageID)
+        store.store(snapshot, for: customPin.id)
+
+        let session = NotionWebSession(
+            loadRequest: { _, _ in },
+            webViewFactory: { TrustedURLWebView(url: page.canonicalURL) },
+            scheduleHiddenIdleEviction: { _, _ in AnyCancellable {} },
+            scheduleHiddenMemoryCheck: { _, _ in AnyCancellable {} },
+            snapshotStore: store
+        )
+
+        // Renderer termination displays the cached snapshot while recovering.
+        session.activate(page: page)
+        let webView = try XCTUnwrap(session.webView)
+        session.webViewWebContentProcessDidTerminate(webView)
+        XCTAssertNotNil(session.coldWakeSnapshotImage)
+
+        // Hiding and evicting clears the snapshot so it cannot stick when unloaded.
+        session.panelDidHide()
+        XCTAssertNil(session.coldWakeSnapshotImage)
+        session.evictWarmWebView()
+        XCTAssertNil(session.coldWakeSnapshotImage)
+
+        // Custom pinned URLs clear their cold-wake snapshot immediately on didFinish.
+        session.panelDidShow()
+        session.activate(customURL: customPin)
+        session.panelDidHide()
+        session.evictWarmWebView()
+        session.panelDidShow()
+        XCTAssertNotNil(session.coldWakeSnapshotImage)
+        session.webView(try XCTUnwrap(session.webView), didFinish: nil)
+        XCTAssertNil(session.coldWakeSnapshotImage)
+    }
+
+    func testMemoryFootprintReaderEvictsStashedWebViewWhenOverHighWater() throws {
+        @MainActor
+        final class FootprintState {
+            var bytes: UInt64 = 500 * 1024 * 1024
+        }
+        var memoryChecks: [@MainActor () -> Void] = []
+        let footprintState = FootprintState()
+        let session = NotionWebSession(
+            loadRequest: { _, _ in },
+            scheduleHiddenIdleEviction: { _, _ in AnyCancellable {} },
+            hiddenMemoryCheckInterval: 900,
+            hiddenMemoryHighWaterBytes: 900 * 1024 * 1024,
+            scheduleHiddenMemoryCheck: { _, action in
+                memoryChecks.append(action)
+                return AnyCancellable {}
+            },
+            webContentFootprintReader: { _ in footprintState.bytes }
+        )
+        let page = try makePage(id: firstPageID, title: "Roadmap")
+        session.activate(page: page)
+        session.panelDidHide()
+
+        XCTAssertEqual(memoryChecks.count, 1)
+        try XCTUnwrap(memoryChecks.last)()
+        XCTAssertNotNil(session.webView)
+        XCTAssertEqual(memoryChecks.count, 2)
+
+        footprintState.bytes = 950 * 1024 * 1024
+        try XCTUnwrap(memoryChecks.last)()
+        XCTAssertNil(session.webView)
+        XCTAssertEqual(session.state, .unloaded)
+    }
+
+    func testCaptureActivePageSnapshotForTerminationPersistsAndBoundsStalledCapturer() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+        let store = NotionPageSnapshotStore(directoryURL: tempDir)
+        let page = try makePage(id: firstPageID, title: "Roadmap")
+        let captured = NSImage(size: NSSize(width: 80, height: 60))
+        captured.lockFocus()
+        NSColor.systemGreen.setFill()
+        NSRect(x: 0, y: 0, width: 80, height: 60).fill()
+        captured.unlockFocus()
+
+        let session = NotionWebSession(
+            loadRequest: { _, _ in },
+            webViewFactory: { TrustedURLWebView(url: page.canonicalURL) },
+            snapshotStore: store,
+            snapshotCapturer: { _, completion in
+                completion(captured)
+            }
+        )
+        session.activate(page: page)
+        session.webView(try XCTUnwrap(session.webView), didFinish: nil)
+
+        await session.captureActivePageSnapshotForTermination(timeout: .milliseconds(250))
+
+        let fileURL = try XCTUnwrap(store.fileURL(for: page.pageID))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+
+        // A stalled capturer must not block termination past the timeout.
+        let stalledSession = NotionWebSession(
+            loadRequest: { _, _ in },
+            webViewFactory: { TrustedURLWebView(url: page.canonicalURL) },
+            snapshotStore: store,
+            snapshotCapturer: { _, _ in }
+        )
+        stalledSession.activate(page: page)
+        stalledSession.webView(try XCTUnwrap(stalledSession.webView), didFinish: nil)
+        await stalledSession.captureActivePageSnapshotForTermination(timeout: .milliseconds(40))
     }
 
     func testActivePageRestorationCapturesLatestScrollForTermination() throws {
@@ -2227,7 +2433,7 @@ final class NotionWebSessionTests: XCTestCase {
         XCTAssertEqual(requests.map(\.url), [page.canonicalURL])
     }
 
-    func testLiveWebViewHostingStopsWhileSuspendedAndReturnsAfterPanelShow() throws {
+    func testLiveWebViewHostingRemainsMountedWhileSuspendedAndStopsAfterEviction() throws {
         let session = NotionWebSession(loadRequest: { _, _ in })
         try session.activate(page: makePage(id: firstPageID, title: "Roadmap"))
         let chrome = PiPChromeView(webSession: session)
@@ -2236,8 +2442,12 @@ final class NotionWebSessionTests: XCTestCase {
 
         session.panelDidHide()
 
+        XCTAssertTrue(session.shouldHostWebView)
+        XCTAssertTrue(PiPChromeView.shouldHostNotionWebView(for: session))
+        session.evictWarmWebView()
         XCTAssertFalse(session.shouldHostWebView)
         XCTAssertFalse(PiPChromeView.shouldHostNotionWebView(for: session))
+
         session.panelDidShow()
         XCTAssertTrue(session.shouldHostWebView)
         XCTAssertTrue(PiPChromeView.shouldHostNotionWebView(for: session))
