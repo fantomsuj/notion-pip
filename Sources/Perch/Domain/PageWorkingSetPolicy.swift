@@ -7,10 +7,26 @@ struct PageWorkingSetMutation: Equatable, Sendable {
 
 /// The value-semantic rules for the collection of pages retained by the app.
 struct PageWorkingSetPolicy: Sendable {
-    static let standard = PageWorkingSetPolicy(pinLimit: 7, recentLimit: 7)
+    static let defaultHotWebViewPoolLimit = 3
+    static let standard = PageWorkingSetPolicy(
+        pinLimit: 7,
+        recentLimit: 7,
+        hotWebViewPoolLimit: defaultHotWebViewPoolLimit
+    )
 
     let pinLimit: Int
     let recentLimit: Int
+    let hotWebViewPoolLimit: Int
+
+    init(
+        pinLimit: Int,
+        recentLimit: Int,
+        hotWebViewPoolLimit: Int = PageWorkingSetPolicy.defaultHotWebViewPoolLimit
+    ) {
+        self.pinLimit = pinLimit
+        self.recentLimit = recentLimit
+        self.hotWebViewPoolLimit = max(1, hotWebViewPoolLimit)
+    }
 
     func canonicalID(_ pageID: String) -> String {
         pageID.lowercased()
@@ -51,6 +67,45 @@ struct PageWorkingSetPolicy: Sendable {
         recentPages: [StoredPageSnapshot]
     ) -> Set<String> {
         Set((pinnedPages + recentPages).map { canonicalID($0.pageID) })
+    }
+
+    /// Selects the top most-recently-accessed pinned pages (falling back to
+    /// recent working-set pages when fewer than `hotWebViewPoolLimit` pins
+    /// exist) that qualify for the hot live `WKWebView` LRU pool.
+    func hotWebViewPoolPages(
+        pinnedPages: [StoredPageSnapshot],
+        recentPages: [StoredPageSnapshot] = []
+    ) -> [StoredPageSnapshot] {
+        guard hotWebViewPoolLimit > 0 else { return [] }
+        let orderedPins = self.pinnedPages(from: pinnedPages)
+        if orderedPins.count >= hotWebViewPoolLimit {
+            return Array(orderedPins.prefix(hotWebViewPoolLimit))
+        }
+        let orderedRecents = self.recentPages(from: recentPages, pinnedPages: orderedPins)
+        return Array((orderedPins + orderedRecents).prefix(hotWebViewPoolLimit))
+    }
+
+    func hotWebViewPoolIDs(
+        pinnedPages: [StoredPageSnapshot],
+        recentPages: [StoredPageSnapshot] = []
+    ) -> Set<String> {
+        Set(
+            hotWebViewPoolPages(pinnedPages: pinnedPages, recentPages: recentPages)
+                .map { canonicalID($0.pageID) }
+        )
+    }
+
+    /// Returns the least-recently-used non-active pooled page ID to evict first
+    /// when the hot pool is over capacity or under memory pressure.
+    func nextEvictableHotWebViewID(
+        from pooledPageIDsInLRUOrder: [String],
+        activePageID: String?
+    ) -> String? {
+        let canonicalActive = activePageID.map(canonicalID)
+        return pooledPageIDsInLRUOrder.first { candidate in
+            guard let canonicalActive else { return true }
+            return canonicalID(candidate) != canonicalActive
+        }
     }
 
     func recordVisit(

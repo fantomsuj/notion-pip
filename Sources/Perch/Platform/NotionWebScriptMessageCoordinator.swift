@@ -152,6 +152,282 @@ enum NotionUsefulContentBridge {
     }
 }
 
+enum NotionSPANavigationState: String, Equatable, Sendable {
+    case ready
+    case fallback
+}
+
+struct NotionSPANavigationMessage: Equatable, Sendable {
+    let requestID: UUID
+    let targetPageID: String
+    let state: NotionSPANavigationState
+}
+
+enum NotionSPANavigationBridge {
+    static let handlerName = "perchSPANavigation"
+
+    static func message(
+        from body: Any,
+        isMainFrame: Bool,
+        scheme: String,
+        host: String
+    ) -> NotionSPANavigationMessage? {
+        guard NotionScriptMessageOrigin.isTrusted(
+            isMainFrame: isMainFrame,
+            scheme: scheme,
+            host: host
+        ), let values = body as? [String: Any],
+           Set(values.keys) == ["requestID", "targetPageID", "state"],
+           let rawRequestID = values["requestID"] as? String,
+           let requestID = UUID(uuidString: rawRequestID),
+           let rawTargetPageID = values["targetPageID"] as? String,
+           rawTargetPageID.count == 32,
+           rawTargetPageID.allSatisfy({ $0.isASCII && $0.isHexDigit }),
+           let rawState = values["state"] as? String,
+           let state = NotionSPANavigationState(rawValue: rawState)
+        else {
+            return nil
+        }
+        return NotionSPANavigationMessage(
+            requestID: requestID,
+            targetPageID: rawTargetPageID.lowercased(),
+            state: state
+        )
+    }
+
+    /// Returns `true` when `currentURL` is already on a live Notion page in a
+    /// compatible host family and workspace for in-page SPA routing to `targetURL`.
+    static func canRouteInPlace(from currentURL: URL?, to targetURL: URL) -> Bool {
+        guard let currentURL,
+              let currentHost = currentURL.host?.lowercased(),
+              let targetHost = targetURL.host?.lowercased(),
+              NotionScriptMessageOrigin.isTrusted(
+                  isMainFrame: true,
+                  scheme: currentURL.scheme ?? "",
+                  host: currentHost
+              ),
+              NotionScriptMessageOrigin.isTrusted(
+                  isMainFrame: true,
+                  scheme: targetURL.scheme ?? "",
+                  host: targetHost
+              ),
+              let currentPage = try? NotionPageReference(validating: currentURL),
+              let targetPage = try? NotionPageReference(validating: targetURL),
+              currentPage.pageID != targetPage.pageID
+        else {
+            return false
+        }
+
+        let currentIsAppHost = currentHost == "app.notion.com"
+        let targetIsAppHost = targetHost == "app.notion.com"
+        guard currentIsAppHost == targetIsAppHost else {
+            return false
+        }
+
+        if let currentWorkspace = workspaceSlug(from: currentURL),
+           let targetWorkspace = workspaceSlug(from: targetURL),
+           currentWorkspace != targetWorkspace
+        {
+            return false
+        }
+        return true
+    }
+
+    static func workspaceSlug(from url: URL) -> String? {
+        let components = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+        guard components.count >= 2 else { return nil }
+        return components[0].lowercased()
+    }
+
+    static func hyphenatedPageID(_ pageID: String) -> String? {
+        let normalized = pageID.lowercased()
+        guard normalized.count == 32,
+              normalized.allSatisfy({ $0.isASCII && $0.isHexDigit })
+        else {
+            return nil
+        }
+        let i8 = normalized.index(normalized.startIndex, offsetBy: 8)
+        let i12 = normalized.index(i8, offsetBy: 4)
+        let i16 = normalized.index(i12, offsetBy: 4)
+        let i20 = normalized.index(i16, offsetBy: 4)
+        return "\(normalized[..<i8])-\(normalized[i8..<i12])-\(normalized[i12..<i16])-\(normalized[i16..<i20])-\(normalized[i20...])"
+    }
+
+    static func targetRelativePath(for targetURL: URL, pageID: String) -> String {
+        guard let components = URLComponents(url: targetURL, resolvingAgainstBaseURL: false) else {
+            return "/\(pageID)"
+        }
+        var path = components.percentEncodedPath
+        if path.isEmpty || !path.hasPrefix("/") {
+            path = "/\(pageID)"
+        }
+        if let query = components.percentEncodedQuery, !query.isEmpty {
+            path += "?\(query)"
+        }
+        return path
+    }
+
+    /// Runs in `NotionBridgeContentWorld.world` right before dispatching the SPA
+    /// transition. Captures the outgoing page root and watches for the target
+    /// Notion page block or a fresh visible page root before reporting ready.
+    static let startWatcherScript = #"""
+        return (() => {
+          if (typeof window.__perchCancelSPANavigation === 'function') {
+            window.__perchCancelSPANavigation();
+          }
+
+          const visibleContentRoot = () => {
+            const roots = document.querySelectorAll(
+              '.notion-page-content, [data-content-editable-root="true"]'
+            );
+            for (const root of roots) {
+              const rect = root.getBoundingClientRect();
+              const style = window.getComputedStyle(root);
+              if (root.isConnected && rect.width > 0 && rect.height > 0 &&
+                  style.display !== 'none' && style.visibility !== 'hidden') {
+                return root;
+              }
+            }
+            return null;
+          };
+
+          const hasVisibleTargetBlock = () => {
+            if (!targetHyphenatedID) return false;
+            const selector = '[data-block-id="' + targetHyphenatedID + '"]';
+            const elements = document.querySelectorAll(selector);
+            for (const element of elements) {
+              const rect = element.getBoundingClientRect();
+              const style = window.getComputedStyle(element);
+              if (element.isConnected && rect.width > 0 && rect.height > 0 &&
+                  style.display !== 'none' && style.visibility !== 'hidden') {
+                return true;
+              }
+            }
+            return false;
+          };
+
+          const matchesTargetLocation = () => {
+            const normalizedPath = (window.location.pathname || '')
+              .toLowerCase()
+              .replace(/-/g, '');
+            return normalizedPath.includes(targetPageID);
+          };
+
+          const outgoingRoot = visibleContentRoot();
+          let observer = null;
+          let inspectTimer = null;
+          let timeout = null;
+          let stopped = false;
+
+          const stop = () => {
+            if (stopped) return;
+            stopped = true;
+            observer?.disconnect();
+            observer = null;
+            if (inspectTimer !== null) window.clearTimeout(inspectTimer);
+            inspectTimer = null;
+            if (timeout !== null) window.clearTimeout(timeout);
+            timeout = null;
+            window.removeEventListener('pagehide', stop, true);
+            if (window.__perchCancelSPANavigation === stop) {
+              delete window.__perchCancelSPANavigation;
+            }
+          };
+
+          const finish = (state) => {
+            if (stopped) return;
+            stop();
+            window.webkit?.messageHandlers?.perchSPANavigation?.postMessage({
+              requestID,
+              targetPageID,
+              state,
+            });
+          };
+
+          const inspect = () => {
+            inspectTimer = null;
+            if (stopped) return;
+            if (!matchesTargetLocation()) return;
+            if (hasVisibleTargetBlock()) {
+              finish('ready');
+              return;
+            }
+            const currentRoot = visibleContentRoot();
+            if (currentRoot && outgoingRoot !== null && currentRoot !== outgoingRoot) {
+              finish('ready');
+            }
+          };
+
+          const schedule = () => {
+            if (!stopped && inspectTimer === null) {
+              inspectTimer = window.setTimeout(inspect, 0);
+            }
+          };
+
+          window.__perchCancelSPANavigation = stop;
+          window.addEventListener('pagehide', stop, { capture: true, once: true });
+          if (document.documentElement) {
+            observer = new MutationObserver(schedule);
+            observer.observe(document.documentElement, {
+              attributes: true,
+              attributeFilter: ['class', 'data-block-id', 'hidden', 'style'],
+              childList: true,
+              subtree: true,
+            });
+          }
+          timeout = window.setTimeout(() => stop(), timeoutMilliseconds);
+          schedule();
+          return true;
+        })();
+        """#
+
+    /// Runs in `.page` content world so Notion's React click handler or
+    /// `popstate` router transitions the page in-place without tearing down the
+    /// JS heap, WebSocket, or IndexedDB connections.
+    static let dispatchScript = #"""
+        return (() => {
+          const trustedHosts = new Set([
+            'app.notion.com',
+            'notion.com',
+            'www.notion.com',
+            'notion.so',
+            'www.notion.so',
+          ]);
+          if (window.location.protocol !== 'https:' ||
+              !trustedHosts.has(window.location.hostname.toLowerCase())) {
+            return false;
+          }
+          const appRoot = document.querySelector('#notion-app, .notion-app-inner, .notion-frame');
+          if (!appRoot) {
+            return false;
+          }
+
+          const anchors = document.querySelectorAll('a[href]');
+          for (const anchor of anchors) {
+            if (anchor.target && anchor.target !== '_self') continue;
+            try {
+              const url = new URL(anchor.getAttribute('href'), window.location.origin);
+              if (url.protocol !== 'https:' ||
+                  !trustedHosts.has(url.hostname.toLowerCase())) {
+                continue;
+              }
+              const normalizedPath = url.pathname.toLowerCase().replace(/-/g, '');
+              if (normalizedPath.includes(targetPageID)) {
+                anchor.click();
+                return true;
+              }
+            } catch (_) {
+              continue;
+            }
+          }
+
+          window.history.pushState(null, '', targetPath);
+          window.dispatchEvent(new PopStateEvent('popstate', { state: null }));
+          return true;
+        })();
+        """#
+}
+
 #if PERCH_DEVELOPER
 /// Measures, in developer builds, how long each key takes inside the Notion page:
 /// from the key event's timestamp to the first frame after Notion handled it.
@@ -240,6 +516,20 @@ protocol NotionWebScriptMessageHandling: AnyObject {
         from webView: WKWebView?,
         generation: UInt
     )
+
+    func handleSPANavigation(
+        _ message: NotionSPANavigationMessage,
+        from webView: WKWebView?,
+        generation: UInt
+    )
+}
+
+extension NotionWebScriptMessageHandling {
+    func handleSPANavigation(
+        _: NotionSPANavigationMessage,
+        from _: WKWebView?,
+        generation _: UInt
+    ) {}
 }
 
 @MainActor
@@ -329,20 +619,51 @@ private final class WeakNotionUsefulContentMessageHandler: NSObject, WKScriptMes
 }
 
 @MainActor
+private final class WeakNotionSPANavigationMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var delegate: (any NotionWebScriptMessageHandling)?
+    let generation: UInt
+
+    init(generation: UInt) {
+        self.generation = generation
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        guard let spaMessage = NotionSPANavigationBridge.message(
+            from: message.body,
+            isMainFrame: message.frameInfo.isMainFrame,
+            scheme: message.frameInfo.securityOrigin.protocol,
+            host: message.frameInfo.securityOrigin.host
+        ) else { return }
+        delegate?.handleSPANavigation(
+            spaMessage,
+            from: message.webView,
+            generation: generation
+        )
+    }
+}
+
+@MainActor
 final class NotionWebScriptMessageCoordinator {
     weak var delegate: (any NotionWebScriptMessageHandling)?
     private(set) var generation: UInt = 0
 
     private let removeBridges: NotionWebActivityBridgeRemover
+    private let nextGeneration: (@MainActor () -> UInt)?
     private var activityHandler: WeakNotionEditorActivityMessageHandler?
     private var scrollHandler: WeakNotionScrollMessageHandler?
     private var usefulContentHandler: WeakNotionUsefulContentMessageHandler?
+    private var spaNavigationHandler: WeakNotionSPANavigationMessageHandler?
 
     init(
         removeBridges: @escaping NotionWebActivityBridgeRemover =
-            NotionWebScriptMessageCoordinator.removeAllBridges(from:)
+            NotionWebScriptMessageCoordinator.removeAllBridges(from:),
+        nextGeneration: (@MainActor () -> UInt)? = nil
     ) {
         self.removeBridges = removeBridges
+        self.nextGeneration = nextGeneration
     }
 
     /// Removes every bridge handler and user script Perch installs.
@@ -361,6 +682,7 @@ final class NotionWebScriptMessageCoordinator {
             NotionEditorActivityBridge.handlerName,
             NotionScrollBridge.handlerName,
             NotionUsefulContentBridge.handlerName,
+            NotionSPANavigationBridge.handlerName,
         ]
         #if PERCH_DEVELOPER
         names.append(NotionKeyDelayBridge.handlerName)
@@ -381,7 +703,7 @@ final class NotionWebScriptMessageCoordinator {
 
     @discardableResult
     func install(in controller: WKUserContentController) -> UInt {
-        generation &+= 1
+        generation = nextGeneration?() ?? (generation &+ 1)
         let activityHandler = WeakNotionEditorActivityMessageHandler(
             generation: generation
         )
@@ -390,9 +712,12 @@ final class NotionWebScriptMessageCoordinator {
         scrollHandler.delegate = delegate
         let usefulContentHandler = WeakNotionUsefulContentMessageHandler(generation: generation)
         usefulContentHandler.delegate = delegate
+        let spaNavigationHandler = WeakNotionSPANavigationMessageHandler(generation: generation)
+        spaNavigationHandler.delegate = delegate
         self.activityHandler = activityHandler
         self.scrollHandler = scrollHandler
         self.usefulContentHandler = usefulContentHandler
+        self.spaNavigationHandler = spaNavigationHandler
 
         controller.addUserScript(
             WKUserScript(
@@ -440,6 +765,11 @@ final class NotionWebScriptMessageCoordinator {
             contentWorld: NotionBridgeContentWorld.world,
             name: NotionUsefulContentBridge.handlerName
         )
+        controller.add(
+            spaNavigationHandler,
+            contentWorld: NotionBridgeContentWorld.world,
+            name: NotionSPANavigationBridge.handlerName
+        )
         return generation
     }
 
@@ -465,8 +795,10 @@ final class NotionWebScriptMessageCoordinator {
         scrollHandler = nil
         usefulContentHandler?.delegate = nil
         usefulContentHandler = nil
+        spaNavigationHandler?.delegate = nil
+        spaNavigationHandler = nil
         removeBridges(controller)
-        generation &+= 1
+        generation = nextGeneration?() ?? (generation &+ 1)
     }
 
     private static let editorActivityScript = #"""

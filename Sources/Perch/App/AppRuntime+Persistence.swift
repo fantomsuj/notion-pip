@@ -36,6 +36,7 @@ extension AppRuntime {
                 let workingSet = try await pageRepository.workingSet()
                 guard !Task.isCancelled else { return }
                 self?.resolveServiceIssue(.pinnedPagePersistenceUnavailable)
+                self?.onWorkingSetSnapshot?(workingSet)
                 let page = workingSet.activePage.flatMap {
                     self?.validRestoredPage(from: $0)
                 }
@@ -141,6 +142,7 @@ extension AppRuntime {
                 _ = try await pageRepository.recordVisit(page)
                 guard !Task.isCancelled else { return }
                 self?.resolveServiceIssue(.pinnedPagePersistenceUnavailable)
+                self?.onPageVisitPersisted?()
             } catch {
                 guard !Task.isCancelled else { return }
                 logger.error(

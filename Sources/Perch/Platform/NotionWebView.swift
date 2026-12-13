@@ -3,10 +3,20 @@ import WebKit
 
 struct NotionWebView: NSViewRepresentable {
     let webView: WKWebView
+    let pooledWebViews: [WKWebView]
 
-    func makeNSView(context: Context) -> WKWebView {
-        webView
+    init(webView: WKWebView, pooledWebViews: [WKWebView] = []) {
+        self.webView = webView
+        self.pooledWebViews = pooledWebViews
     }
 
-    func updateNSView(_ nsView: WKWebView, context: Context) {}
+    func makeNSView(context _: Context) -> PanelWebViewHostView {
+        let host = PanelWebViewHostView(frame: .zero)
+        host.update(activeWebView: webView, pooledWebViews: pooledWebViews)
+        return host
+    }
+
+    func updateNSView(_ nsView: PanelWebViewHostView, context _: Context) {
+        nsView.update(activeWebView: webView, pooledWebViews: pooledWebViews)
+    }
 }

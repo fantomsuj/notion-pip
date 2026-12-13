@@ -64,6 +64,10 @@ final class NotionPageStateRestorationCoordinator {
 
     var interactionStateCount: Int { interactionStates.count }
 
+    func durableRestoration(for pageID: String) -> DurablePageRestoration? {
+        durableRestorations[pageID]
+    }
+
     func prepareActivation(
         of page: NotionPageReference,
         restoration: DurablePageRestoration?
