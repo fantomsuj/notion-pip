@@ -382,4 +382,123 @@ final class RuntimeActivationAndMenuBarTests: XCTestCase {
         XCTAssertFalse(panel.isVisible)
         XCTAssertTrue(panel.isStashed)
     }
+
+    func testShortcutToggleCapturesAndRestoresFocusOnStash() throws {
+        let panel = RuntimePanelCoordinator()
+        let shortcut = RuntimeShortcutRegistrar()
+        let focus = RuntimePeekFocusRestorer()
+        let runtime = makeRuntime(
+            panel: panel,
+            shortcutRegistrar: shortcut,
+            peekFocusRestorer: focus
+        )
+        let page = try makePage(id: firstPageID, title: "Roadmap")
+        runtime.activate(page: page, source: .typedURL)
+        panel.simulateStashedState()
+        runtime.start()
+        let clearsBeforeToggle = focus.clearReturnTargetCount
+
+        shortcut.handler?()
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertEqual(focus.captureReturnTargetCount, 1)
+        XCTAssertEqual(focus.restoreReturnTargetCount, 0)
+
+        shortcut.handler?()
+        XCTAssertTrue(panel.isStashed)
+        XCTAssertEqual(focus.restoreReturnTargetCount, 1)
+        XCTAssertEqual(focus.clearReturnTargetCount, clearsBeforeToggle)
+    }
+
+    func testShortcutCollapsingExpandedPanelDoesNotRestoreFocusUntilSecondStash() throws {
+        let panel = RuntimePanelCoordinator()
+        let shortcut = RuntimeShortcutRegistrar()
+        let focus = RuntimePeekFocusRestorer()
+        let runtime = makeRuntime(
+            panel: panel,
+            shortcutRegistrar: shortcut,
+            peekFocusRestorer: focus
+        )
+        runtime.activate(
+            page: try makePage(id: firstPageID, title: "Roadmap"),
+            source: .typedURL
+        )
+        panel.simulateStashedState()
+        runtime.start()
+
+        shortcut.handler?()
+        panel.simulateExpandedState()
+
+        shortcut.handler?()
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertFalse(panel.isExpanded)
+        XCTAssertEqual(focus.restoreReturnTargetCount, 0)
+
+        shortcut.handler?()
+        XCTAssertTrue(panel.isStashed)
+        XCTAssertEqual(focus.restoreReturnTargetCount, 1)
+    }
+
+    func testExternalStashClearsCapturedReturnTarget() throws {
+        let panel = RuntimePanelCoordinator()
+        let shortcut = RuntimeShortcutRegistrar()
+        let focus = RuntimePeekFocusRestorer()
+        let runtime = makeRuntime(
+            panel: panel,
+            shortcutRegistrar: shortcut,
+            peekFocusRestorer: focus
+        )
+        runtime.activate(
+            page: try makePage(id: firstPageID, title: "Roadmap"),
+            source: .typedURL
+        )
+        panel.simulateStashedState()
+        runtime.start()
+        let clearsBeforeSummon = focus.clearReturnTargetCount
+
+        shortcut.handler?()
+        XCTAssertEqual(focus.captureReturnTargetCount, 1)
+
+        panel.simulateStashedState()
+        XCTAssertEqual(focus.clearReturnTargetCount, clearsBeforeSummon + 1)
+        XCTAssertEqual(focus.restoreReturnTargetCount, 0)
+    }
+
+    func testMenuBarToggleCapturesAndRestoresFocusOnStash() throws {
+        let panel = RuntimePanelCoordinator()
+        let focus = RuntimePeekFocusRestorer()
+        let runtime = makeRuntime(
+            panel: panel,
+            peekFocusRestorer: focus
+        )
+        runtime.activate(
+            page: try makePage(id: firstPageID, title: "Roadmap"),
+            source: .typedURL
+        )
+        panel.simulateStashedState()
+
+        runtime.handleMenuBarActivation()
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertEqual(focus.captureReturnTargetCount, 1)
+        XCTAssertEqual(focus.restoreReturnTargetCount, 0)
+
+        runtime.handleMenuBarActivation()
+        XCTAssertTrue(panel.isStashed)
+        XCTAssertEqual(focus.restoreReturnTargetCount, 1)
+    }
+
+    func testTypedNotionSchemeAndDatabasePeekURLActivateResolvedPage() {
+        let panel = RuntimePanelCoordinator()
+        let runtime = makeRuntime(panel: panel)
+
+        runtime.pageURLText =
+            "notion://www.notion.so/acme/\(firstPageID)?v=33333333333333333333333333333333&p=\(secondPageID)&pm=s"
+        XCTAssertTrue(runtime.validatePageURL())
+
+        XCTAssertEqual(runtime.activePage?.pageID, secondPageID)
+        XCTAssertEqual(
+            runtime.activePage?.canonicalURL.absoluteString,
+            "https://www.notion.com/acme/\(secondPageID)"
+        )
+        XCTAssertEqual(runtime.lastActivationSource, .typedURL)
+    }
 }

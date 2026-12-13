@@ -6,6 +6,15 @@ protocol PeekFocusRestoring: AnyObject {
     func beginPeek()
     func finishPeek()
     func cancelPeek()
+    func captureReturnTarget()
+    func restoreReturnTarget()
+    func clearReturnTarget()
+}
+
+extension PeekFocusRestoring {
+    func captureReturnTarget() {}
+    func restoreReturnTarget() {}
+    func clearReturnTarget() {}
 }
 
 struct PeekFocusApplication {
@@ -48,6 +57,7 @@ final class PeekFocusRestorer: PeekFocusRestoring {
     private let interactionMonitor: any PeekInteractionMonitoring
     private var previousApplication: PeekFocusApplication?
     private var didInteract = false
+    private var returnTargetApplication: PeekFocusApplication?
 
     init(
         currentProcessIdentifier: pid_t = ProcessInfo.processInfo.processIdentifier,
@@ -102,6 +112,31 @@ final class PeekFocusRestorer: PeekFocusRestoring {
         interactionMonitor.stop()
         previousApplication = nil
         didInteract = false
+    }
+
+    func captureReturnTarget() {
+        guard let application = frontmostApplication(),
+              application.processIdentifier != currentProcessIdentifier
+        else {
+            return
+        }
+        returnTargetApplication = application
+    }
+
+    func restoreReturnTarget() {
+        let application = returnTargetApplication
+        returnTargetApplication = nil
+        guard frontmostApplication()?.processIdentifier == currentProcessIdentifier,
+              let application,
+              !application.isTerminated
+        else {
+            return
+        }
+        _ = application.activate()
+    }
+
+    func clearReturnTarget() {
+        returnTargetApplication = nil
     }
 }
 

@@ -78,6 +78,7 @@ final class AppRuntime: ObservableObject, ApplicationURLHandling {
     var statusItemPeekGeneration: UInt = 0
     var statusItemSessionState: NotionWebSessionState = .unloaded
     var statusItemLoginState: NotionBrowserLoginState = .idle
+    var isRestoringReturnTargetOnStash = false
     private var started = false
 
     init(
@@ -156,8 +157,12 @@ final class AppRuntime: ObservableObject, ApplicationURLHandling {
             self?.cancelShortcutGesture(restashTransientPanel: false)
         }
         pinCoordinator.onPresentationStateChange = { [weak self] in
-            self?.refreshStatusItemGlyph()
-            self?.persistPanelStashState()
+            guard let self else { return }
+            refreshStatusItemGlyph()
+            persistPanelStashState()
+            if pipPresentationState == .stashed, !isRestoringReturnTargetOnStash {
+                peekFocusRestorer.clearReturnTarget()
+            }
         }
         inputRequestRelay.handler = { [weak self] in
             self?.presentCurrentPageSetup()

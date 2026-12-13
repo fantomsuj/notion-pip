@@ -14,6 +14,10 @@ public struct NotionPageReference: Equatable, Hashable, Sendable {
     public let displayTitle: String?
 
     private static let maximumURLLength = 4_096
+    private static let supportedSchemes = [
+        "https",
+        "notion",
+    ]
     private static let supportedHosts = [
         "app.notion.com",
         "notion.com",
@@ -26,7 +30,7 @@ public struct NotionPageReference: Equatable, Hashable, Sendable {
         guard url.absoluteString.utf8.count <= Self.maximumURLLength else {
             throw NotionPageReferenceError.inputTooLong
         }
-        guard url.scheme?.lowercased() == "https" else {
+        guard let scheme = url.scheme?.lowercased(), Self.supportedSchemes.contains(scheme) else {
             throw NotionPageReferenceError.unsupportedScheme
         }
         guard url.user == nil, url.password == nil else {
@@ -37,24 +41,37 @@ public struct NotionPageReference: Equatable, Hashable, Sendable {
         }
 
         let component = url.lastPathComponent
-        let extraction = try Self.extractPageID(from: component)
+        let pathExtraction = try Self.extractPageID(from: component)
 
         guard let inputComponents = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             throw NotionPageReferenceError.missingPageID
         }
 
+        let peekPageID = Self.extractPeekPageID(from: inputComponents.queryItems)
+        let resolvesPeekPage = peekPageID != nil && peekPageID != pathExtraction.pageID
+        let resolvedPageID = peekPageID ?? pathExtraction.pageID
+
         var canonicalComponents = URLComponents()
         canonicalComponents.scheme = "https"
         canonicalComponents.host = host == "app.notion.com" ? host : "www.notion.com"
-        canonicalComponents.percentEncodedPath = inputComponents.percentEncodedPath
+        if resolvesPeekPage {
+            canonicalComponents.percentEncodedPath = Self.replacingLastPathSegment(
+                in: inputComponents.percentEncodedPath,
+                with: resolvedPageID
+            )
+        } else {
+            canonicalComponents.percentEncodedPath = inputComponents.percentEncodedPath
+        }
 
         guard let canonicalURL = canonicalComponents.url else {
             throw NotionPageReferenceError.missingPageID
         }
 
-        pageID = extraction.pageID
+        pageID = resolvedPageID
         self.canonicalURL = canonicalURL
-        displayTitle = Self.displayTitle(from: extraction.titlePrefix)
+        displayTitle = resolvesPeekPage
+            ? nil
+            : Self.displayTitle(from: pathExtraction.titlePrefix)
     }
 
     func resolvingDisplayTitle(_ rawTitle: String?) -> Self {
@@ -96,6 +113,44 @@ public struct NotionPageReference: Equatable, Hashable, Sendable {
 
         let pageID = String(identifierCharacters.reversed()).lowercased()
         return (pageID, String(component[..<cursor]))
+    }
+
+    private static func extractPeekPageID(from queryItems: [URLQueryItem]?) -> String? {
+        guard let rawValue = queryItems?.first(where: { $0.name == "p" })?.value,
+              !rawValue.isEmpty
+        else {
+            return nil
+        }
+        return extractExactPageID(from: rawValue)
+    }
+
+    private static func extractExactPageID(from rawValue: String) -> String? {
+        if rawValue.count == 32, rawValue.allSatisfy(\.isASCIIHexDigit) {
+            return rawValue.lowercased()
+        }
+        // Standard hyphenated UUID: 8-4-4-4-12.
+        guard rawValue.count == 36 else { return nil }
+        let segments = rawValue.split(separator: "-", omittingEmptySubsequences: false)
+        guard segments.map(\.count) == [8, 4, 4, 4, 12],
+              segments.allSatisfy({ $0.allSatisfy(\.isASCIIHexDigit) })
+        else {
+            return nil
+        }
+        return segments.joined().lowercased()
+    }
+
+    private static func replacingLastPathSegment(
+        in percentEncodedPath: String,
+        with replacement: String
+    ) -> String {
+        var trimmed = percentEncodedPath
+        while trimmed.count > 1, trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        guard let slashIndex = trimmed.lastIndex(of: "/") else {
+            return "/\(replacement)"
+        }
+        return String(trimmed[...slashIndex]) + replacement
     }
 
     private static func displayTitle(from prefix: String) -> String? {

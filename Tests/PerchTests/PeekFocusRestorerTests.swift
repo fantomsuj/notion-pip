@@ -76,6 +76,132 @@ final class PeekFocusRestorerTests: XCTestCase {
 
         XCTAssertEqual(previous.activationCount, 0)
     }
+
+    func testReturnTargetRestoresPreviouslyFrontmostApplicationEvenAfterInteraction() {
+        let previous = FocusApplicationSpy(processIdentifier: 101)
+        let perch = FocusApplicationSpy(processIdentifier: 202)
+        let frontmost = FrontmostApplicationProvider(previous.application)
+        let monitor = PeekInteractionMonitorSpy()
+        let restorer = PeekFocusRestorer(
+            currentProcessIdentifier: perch.processIdentifier,
+            frontmostApplication: { frontmost.application },
+            interactionMonitor: monitor
+        )
+
+        restorer.captureReturnTarget()
+        frontmost.application = perch.application
+        monitor.simulateInteraction()
+        restorer.restoreReturnTarget()
+
+        XCTAssertEqual(previous.activationCount, 1)
+    }
+
+    func testReturnTargetDoesNotStealFocusWhenAnotherApplicationIsFrontmost() {
+        let previous = FocusApplicationSpy(processIdentifier: 101)
+        let perch = FocusApplicationSpy(processIdentifier: 202)
+        let other = FocusApplicationSpy(processIdentifier: 303)
+        let frontmost = FrontmostApplicationProvider(previous.application)
+        let restorer = PeekFocusRestorer(
+            currentProcessIdentifier: perch.processIdentifier,
+            frontmostApplication: { frontmost.application },
+            interactionMonitor: PeekInteractionMonitorSpy()
+        )
+
+        restorer.captureReturnTarget()
+        frontmost.application = other.application
+        restorer.restoreReturnTarget()
+
+        XCTAssertEqual(previous.activationCount, 0)
+    }
+
+    func testReturnTargetIsNotActivatedWhenTerminated() {
+        let previous = FocusApplicationSpy(processIdentifier: 101)
+        let perch = FocusApplicationSpy(processIdentifier: 202)
+        let frontmost = FrontmostApplicationProvider(previous.application)
+        let restorer = PeekFocusRestorer(
+            currentProcessIdentifier: perch.processIdentifier,
+            frontmostApplication: { frontmost.application },
+            interactionMonitor: PeekInteractionMonitorSpy()
+        )
+
+        restorer.captureReturnTarget()
+        previous.isTerminated = true
+        frontmost.application = perch.application
+        restorer.restoreReturnTarget()
+
+        XCTAssertEqual(previous.activationCount, 0)
+    }
+
+    func testReturnTargetIsConsumedOnceAndCleared() {
+        let previous = FocusApplicationSpy(processIdentifier: 101)
+        let perch = FocusApplicationSpy(processIdentifier: 202)
+        let frontmost = FrontmostApplicationProvider(previous.application)
+        let restorer = PeekFocusRestorer(
+            currentProcessIdentifier: perch.processIdentifier,
+            frontmostApplication: { frontmost.application },
+            interactionMonitor: PeekInteractionMonitorSpy()
+        )
+
+        restorer.captureReturnTarget()
+        frontmost.application = perch.application
+        restorer.restoreReturnTarget()
+        restorer.restoreReturnTarget()
+
+        XCTAssertEqual(previous.activationCount, 1)
+    }
+
+    func testCaptureReturnTargetIgnoresPerchWhenAlreadyFrontmost() {
+        let perch = FocusApplicationSpy(processIdentifier: 202)
+        let frontmost = FrontmostApplicationProvider(perch.application)
+        let restorer = PeekFocusRestorer(
+            currentProcessIdentifier: perch.processIdentifier,
+            frontmostApplication: { frontmost.application },
+            interactionMonitor: PeekInteractionMonitorSpy()
+        )
+
+        restorer.captureReturnTarget()
+        restorer.restoreReturnTarget()
+
+        XCTAssertEqual(perch.activationCount, 0)
+    }
+
+    func testCancelPeekPreservesCapturedReturnTargetForLatchedSessions() {
+        let previous = FocusApplicationSpy(processIdentifier: 101)
+        let perch = FocusApplicationSpy(processIdentifier: 202)
+        let frontmost = FrontmostApplicationProvider(previous.application)
+        let monitor = PeekInteractionMonitorSpy()
+        let restorer = PeekFocusRestorer(
+            currentProcessIdentifier: perch.processIdentifier,
+            frontmostApplication: { frontmost.application },
+            interactionMonitor: monitor
+        )
+
+        restorer.beginPeek()
+        restorer.captureReturnTarget()
+        frontmost.application = perch.application
+        restorer.cancelPeek()
+        restorer.restoreReturnTarget()
+
+        XCTAssertEqual(previous.activationCount, 1)
+    }
+
+    func testClearReturnTargetDropsCapturedApplication() {
+        let previous = FocusApplicationSpy(processIdentifier: 101)
+        let perch = FocusApplicationSpy(processIdentifier: 202)
+        let frontmost = FrontmostApplicationProvider(previous.application)
+        let restorer = PeekFocusRestorer(
+            currentProcessIdentifier: perch.processIdentifier,
+            frontmostApplication: { frontmost.application },
+            interactionMonitor: PeekInteractionMonitorSpy()
+        )
+
+        restorer.captureReturnTarget()
+        frontmost.application = perch.application
+        restorer.clearReturnTarget()
+        restorer.restoreReturnTarget()
+
+        XCTAssertEqual(previous.activationCount, 0)
+    }
 }
 
 @MainActor

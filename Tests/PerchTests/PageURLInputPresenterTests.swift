@@ -81,7 +81,7 @@ final class CurrentPageSetupTests: XCTestCase {
         XCTAssertTrue(runtime.validationFailed)
         XCTAssertEqual(
             runtime.validationMessage,
-            "Use an HTTPS Notion page URL with a page ID."
+            "Use a Notion page URL (https:// or notion://) with a page ID."
         )
     }
 

@@ -92,6 +92,24 @@ final class NotionPageDropTests: XCTestCase {
         }
     }
 
+    func testValidatingAcceptsNotionSchemeAndDatabasePeekLinks() throws {
+        let drop = try NotionPageDrop(
+            validating: try XCTUnwrap(
+                URL(
+                    string: "notion://www.notion.so/acme/22222222222222222222222222222222?p=0123456789ABCDEF0123456789ABCDEF&pm=s"
+                )
+            ),
+            sourceLabel: "Sprint Task"
+        )
+
+        XCTAssertEqual(drop.page.pageID, "0123456789abcdef0123456789abcdef")
+        XCTAssertEqual(
+            drop.page.canonicalURL.absoluteString,
+            "https://www.notion.com/acme/0123456789abcdef0123456789abcdef"
+        )
+        XCTAssertEqual(drop.displayLabel(localTitle: nil), "Sprint Task")
+    }
+
     private func makeDrop(sourceLabel: String?) throws -> NotionPageDrop {
         try NotionPageDrop(
             validating: try XCTUnwrap(URL(string: "https://www.notion.so/Project-Brief-0123456789abcdef0123456789abcdef")),

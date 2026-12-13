@@ -329,6 +329,9 @@ final class RuntimePeekFocusRestorer: PeekFocusRestoring {
     private(set) var beginCount = 0
     private(set) var finishCount = 0
     private(set) var cancelCount = 0
+    private(set) var captureReturnTargetCount = 0
+    private(set) var restoreReturnTargetCount = 0
+    private(set) var clearReturnTargetCount = 0
 
     func beginPeek() {
         beginCount += 1
@@ -340,6 +343,18 @@ final class RuntimePeekFocusRestorer: PeekFocusRestoring {
 
     func cancelPeek() {
         cancelCount += 1
+    }
+
+    func captureReturnTarget() {
+        captureReturnTargetCount += 1
+    }
+
+    func restoreReturnTarget() {
+        restoreReturnTargetCount += 1
+    }
+
+    func clearReturnTarget() {
+        clearReturnTargetCount += 1
     }
 }
 

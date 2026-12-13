@@ -136,6 +136,25 @@ final class RuntimePeekGestureTests: XCTestCase {
         XCTAssertEqual(harness.focus.cancelCount, 1)
     }
 
+    func testLatchedPeekRestoresCapturedReturnTargetWhenStashedByShortcut() throws {
+        let harness = try makeHarness()
+
+        harness.shortcut.eventHandler?(.pressed)
+        harness.shortcut.eventHandler?(.released)
+        harness.shortcut.eventHandler?(.pressed)
+        harness.shortcut.eventHandler?(.released)
+
+        XCTAssertTrue(harness.panel.isVisible)
+        XCTAssertEqual(harness.focus.captureReturnTargetCount, 1)
+        XCTAssertEqual(harness.focus.restoreReturnTargetCount, 0)
+
+        harness.shortcut.eventHandler?(.pressed)
+        harness.shortcut.eventHandler?(.released)
+
+        XCTAssertTrue(harness.panel.isStashed)
+        XCTAssertEqual(harness.focus.restoreReturnTargetCount, 1)
+    }
+
     private func makeHarness(stashed: Bool = true) throws -> Harness {
         let defaults = try XCTUnwrap(
             UserDefaults(suiteName: "RuntimePeekGestureTests.\(UUID().uuidString)")
