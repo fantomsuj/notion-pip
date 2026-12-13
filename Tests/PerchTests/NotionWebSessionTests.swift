@@ -3097,6 +3097,357 @@ final class NotionWebSessionTests: XCTestCase {
         }
     }
 
+    func testSPANavigationRoutesInPlaceWithoutFullReloadWhenLiveNotionViewIsReady() throws {
+        let signposter = PerformanceSignposterSpy()
+        let webView = MutableURLWebView()
+        var fullLoads: [URL?] = []
+        var spaRequests: [NotionSPANavigationRequest] = []
+        var spaTimeouts: [@MainActor () -> Void] = []
+        var appliedScrolls: [DurablePageRestoration] = []
+
+        let session = NotionWebSession(
+            loadRequest: { _, request in fullLoads.append(request.url) },
+            webViewFactory: { webView },
+            scrollRestorer: { _, restoration in appliedScrolls.append(restoration) },
+            performanceSignposter: signposter,
+            spaNavigator: { _, request, completion in
+                spaRequests.append(request)
+                completion(true)
+            },
+            scheduleSPANavigationTimeout: { _, action in
+                spaTimeouts.append(action)
+                return AnyCancellable {}
+            }
+        )
+
+        let first = try makePage(id: firstPageID, title: "First")
+        let second = try makePage(id: secondPageID, title: "Second")
+        let secondRestoration = try DurablePageRestoration(
+            pageID: second.pageID,
+            validatingLastURL: second.canonicalURL,
+            scrollX: 0,
+            scrollY: 240,
+            scrollProgress: 0.4,
+            updatedAt: Date()
+        )
+
+        session.activate(page: first)
+        webView.publishURL(first.canonicalURL)
+        session.webView(webView, didCommit: nil)
+        session.webView(webView, didFinish: nil)
+        XCTAssertEqual(fullLoads, [first.canonicalURL])
+
+        session.activate(page: second, restoration: secondRestoration)
+
+        XCTAssertEqual(fullLoads, [first.canonicalURL], "Eligible SPA switch must not trigger WKWebView.load immediately")
+        XCTAssertEqual(spaRequests.count, 1)
+        XCTAssertEqual(spaRequests.first?.targetPageID, second.pageID)
+        XCTAssertEqual(spaTimeouts.count, 1)
+        XCTAssertEqual(session.state, .loading)
+
+        let request = try XCTUnwrap(spaRequests.first)
+        webView.publishURL(second.canonicalURL)
+        session.handleSPANavigation(
+            NotionSPANavigationMessage(
+                requestID: request.requestID,
+                targetPageID: second.pageID,
+                state: .ready
+            ),
+            from: webView,
+            generation: 1
+        )
+
+        XCTAssertEqual(session.state, .active)
+        XCTAssertEqual(session.activePage?.pageID, second.pageID)
+        XCTAssertEqual(fullLoads, [first.canonicalURL])
+        XCTAssertEqual(appliedScrolls, [secondRestoration])
+        let spaToken = try XCTUnwrap(
+            signposter.beginRecords.last { $0.operation == .spaPageSwitch }?.token
+        )
+        XCTAssertEqual(
+            signposter.endCalls.first { $0.token == spaToken }?.outcome,
+            .success
+        )
+
+        // Firing the cancelled timeout afterward must not trigger a late fallback load.
+        spaTimeouts.first?()
+        XCTAssertEqual(fullLoads, [first.canonicalURL])
+    }
+
+    func testSPANavigationFallsBackToFullLoadWhenTimeoutExpiresOrDispatchFails() throws {
+        let signposter = PerformanceSignposterSpy()
+        let webView = MutableURLWebView()
+        var fullLoads: [URL?] = []
+        var spaTimeouts: [@MainActor () -> Void] = []
+        let dispatchState = DispatchFlagBox(value: true)
+
+        let session = NotionWebSession(
+            loadRequest: { _, request in fullLoads.append(request.url) },
+            webViewFactory: { webView },
+            performanceSignposter: signposter,
+            spaNavigator: { _, _, completion in
+                completion(dispatchState.value)
+            },
+            scheduleSPANavigationTimeout: { _, action in
+                spaTimeouts.append(action)
+                return AnyCancellable {}
+            }
+        )
+
+        let first = try makePage(id: firstPageID, title: "First")
+        let second = try makePage(id: secondPageID, title: "Second")
+        let third = try makePage(id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", title: "Third")
+
+        session.activate(page: first)
+        webView.publishURL(first.canonicalURL)
+        session.webView(webView, didCommit: nil)
+        session.webView(webView, didFinish: nil)
+
+        // Timeout fallback path (~350 ms).
+        session.activate(page: second)
+        XCTAssertEqual(fullLoads, [first.canonicalURL])
+        spaTimeouts.last?()
+        XCTAssertEqual(fullLoads, [first.canonicalURL, second.canonicalURL])
+
+        webView.publishURL(second.canonicalURL)
+        session.webView(webView, didCommit: nil)
+        session.webView(webView, didFinish: nil)
+
+        // Immediate JS dispatch failure path.
+        dispatchState.value = false
+        session.activate(page: third)
+        XCTAssertEqual(fullLoads, [first.canonicalURL, second.canonicalURL, third.canonicalURL])
+        let failedSPACount = signposter.endCalls.filter { call in
+            signposter.beginRecords.contains { $0.token == call.token && $0.operation == .spaPageSwitch }
+                && call.outcome == .failure
+        }.count
+        XCTAssertEqual(failedSPACount, 2)
+    }
+
+    func testHotWebViewPoolKeepsTopPinnedPagesWarmAndSwapsWithoutReload() throws {
+        let signposter = PerformanceSignposterSpy()
+        var createdWebViews: [MutableURLWebView] = []
+        var loads: [(WKWebView, URL?)] = []
+        var pausedWebViews: [WKWebView] = []
+        var endedEditing: [WKWebView] = []
+        var focusedWebViews: [WKWebView] = []
+
+        let session = NotionWebSession(
+            loadRequest: { webView, request in loads.append((webView, request.url)) },
+            webViewFactory: {
+                let webView = MutableURLWebView()
+                createdWebViews.append(webView)
+                return webView
+            },
+            pauseMedia: { pausedWebViews.append($0) },
+            endEditing: { endedEditing.append($0) },
+            scheduleAfterAttachment: { $0() },
+            focusWebView: { focusedWebViews.append($0) },
+            performanceSignposter: signposter,
+            hotWebViewPoolCapacity: 3
+        )
+
+        let first = try makePage(id: firstPageID, title: "First")
+        let second = try makePage(id: secondPageID, title: "Second")
+        session.updateHotPoolPageIDs([first.pageID, second.pageID])
+
+        session.activate(page: first)
+        let firstView = try XCTUnwrap(session.webView as? MutableURLWebView)
+        firstView.publishURL(first.canonicalURL)
+        session.webView(firstView, didCommit: nil)
+        session.webView(firstView, didFinish: nil)
+
+        session.activate(page: second)
+        let secondView = try XCTUnwrap(session.webView as? MutableURLWebView)
+        XCTAssertFalse(firstView === secondView)
+        XCTAssertEqual(session.webViewPoolCount, 2)
+        XCTAssertEqual(session.pooledWebViews.count, 2)
+        XCTAssertEqual(pausedWebViews.count, 1)
+        XCTAssertIdentical(pausedWebViews.first, firstView)
+        XCTAssertIdentical(endedEditing.first, firstView)
+
+        secondView.publishURL(second.canonicalURL)
+        session.webView(secondView, didCommit: nil)
+        session.webView(secondView, didFinish: nil)
+        XCTAssertEqual(loads.count, 2)
+
+        // Switching back to `first` must swap immediately with zero network loads.
+        session.activate(page: first)
+        XCTAssertIdentical(session.webView, firstView)
+        XCTAssertEqual(session.state, .active)
+        XCTAssertEqual(loads.count, 2)
+        XCTAssertEqual(createdWebViews.count, 2)
+        XCTAssertIdentical(focusedWebViews.last, firstView)
+        XCTAssertTrue(signposter.beginCalls.contains(.hotPoolPageSwitch))
+
+        // Switching back to `second` is also an instant pool hit.
+        session.activate(page: second)
+        XCTAssertIdentical(session.webView, secondView)
+        XCTAssertEqual(session.state, .active)
+        XCTAssertEqual(loads.count, 2)
+    }
+
+    func testHotWebViewPoolEvictsLeastRecentlyUsedInactiveSlotWhenExceedingCapacity() throws {
+        var createdWebViews: [MutableURLWebView] = []
+        var loads: [(WKWebView, URL?)] = []
+
+        let session = NotionWebSession(
+            loadRequest: { webView, request in loads.append((webView, request.url)) },
+            webViewFactory: {
+                let webView = MutableURLWebView()
+                createdWebViews.append(webView)
+                return webView
+            },
+            spaNavigator: { _, _, completion in completion(false) },
+            hotWebViewPoolCapacity: 2
+        )
+
+        let first = try makePage(id: firstPageID, title: "First")
+        let second = try makePage(id: secondPageID, title: "Second")
+        let third = try makePage(id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", title: "Third")
+        session.updateHotPoolPageIDs([first.pageID, second.pageID, third.pageID])
+
+        session.activate(page: first)
+        let firstView = try XCTUnwrap(session.webView as? MutableURLWebView)
+        firstView.publishURL(first.canonicalURL)
+        session.webView(firstView, didCommit: nil)
+        session.webView(firstView, didFinish: nil)
+
+        session.activate(page: second)
+        let secondView = try XCTUnwrap(session.webView as? MutableURLWebView)
+        secondView.publishURL(second.canonicalURL)
+        session.webView(secondView, didCommit: nil)
+        session.webView(secondView, didFinish: nil)
+
+        // Pool is full (2/2): first is LRU inactive, second is active.
+        // Activating third must reuse the LRU slot (`firstView`) and keep pool size <= 2.
+        session.activate(page: third)
+        XCTAssertEqual(session.webViewPoolCount, 2)
+        XCTAssertEqual(createdWebViews.count, 2)
+        XCTAssertIdentical(session.webView, firstView)
+        XCTAssertEqual(session.inactivePooledPageIDs, [second.pageID])
+        XCTAssertEqual(loads.last?.1, third.canonicalURL)
+    }
+
+    func testMemoryPressureWarningEvictsInactivePoolSlotsBeforeActiveWebView() throws {
+        let session = NotionWebSession(
+            loadRequest: { _, _ in },
+            webViewFactory: { MutableURLWebView() },
+            hotWebViewPoolCapacity: 3
+        )
+        let first = try makePage(id: firstPageID, title: "First")
+        let second = try makePage(id: secondPageID, title: "Second")
+        session.updateHotPoolPageIDs([first.pageID, second.pageID])
+
+        session.activate(page: first)
+        let firstView = try XCTUnwrap(session.webView as? MutableURLWebView)
+        firstView.publishURL(first.canonicalURL)
+        session.webView(firstView, didCommit: nil)
+        session.webView(firstView, didFinish: nil)
+
+        session.activate(page: second)
+        let secondView = try XCTUnwrap(session.webView as? MutableURLWebView)
+        secondView.publishURL(second.canonicalURL)
+        session.webView(secondView, didCommit: nil)
+        session.webView(secondView, didFinish: nil)
+        XCTAssertEqual(session.webViewPoolCount, 2)
+
+        session.panelDidHide()
+
+        // First warning drains inactive pooled slots while keeping the active view warm.
+        session.handleMemoryPressure(.warning)
+        XCTAssertEqual(session.webViewPoolCount, 1)
+        XCTAssertIdentical(session.webView, secondView)
+        XCTAssertNil(firstView.navigationDelegate)
+
+        // A second warning with no inactive slots left evicts the hidden active view.
+        session.handleMemoryPressure(.warning)
+        XCTAssertNil(session.webView)
+        XCTAssertEqual(session.webViewPoolCount, 0)
+        XCTAssertEqual(session.state, .unloaded)
+    }
+
+    func testHiddenMemoryThresholdEvictsInactivePoolSlotsBeforeActiveWebView() throws {
+        var memoryChecks: [@MainActor () -> Void] = []
+        let session = NotionWebSession(
+            loadRequest: { _, _ in },
+            webViewFactory: { MutableURLWebView() },
+            selectionEvaluator: { _, _, completion in
+                completion(.success(NSNull()))
+            },
+            hiddenMemoryCheckInterval: 60,
+            hiddenMemoryHighWaterBytes: 900 * 1024 * 1024,
+            scheduleHiddenMemoryCheck: { _, action in
+                memoryChecks.append(action)
+                return AnyCancellable {}
+            },
+            webContentFootprintReader: { _ in 500 * 1024 * 1024 },
+            hotWebViewPoolCapacity: 3
+        )
+        let first = try makePage(id: firstPageID, title: "First")
+        let second = try makePage(id: secondPageID, title: "Second")
+        session.updateHotPoolPageIDs([first.pageID, second.pageID])
+
+        session.activate(page: first)
+        let firstView = try XCTUnwrap(session.webView as? MutableURLWebView)
+        firstView.publishURL(first.canonicalURL)
+        session.webView(firstView, didCommit: nil)
+        session.webView(firstView, didFinish: nil)
+
+        session.activate(page: second)
+        let secondView = try XCTUnwrap(session.webView as? MutableURLWebView)
+        secondView.publishURL(second.canonicalURL)
+        session.webView(secondView, didCommit: nil)
+        session.webView(secondView, didFinish: nil)
+
+        session.panelDidHide()
+        XCTAssertEqual(session.webViewPoolCount, 2)
+
+        // Combined RSS is 1000 MB (> 900 MB): first check trims the LRU inactive slot.
+        memoryChecks.last?()
+        XCTAssertEqual(session.webViewPoolCount, 1)
+        XCTAssertIdentical(session.webView, secondView)
+        XCTAssertEqual(session.state, .suspended)
+
+        // Next check sees only 500 MB (<= 900 MB): active view stays warm.
+        memoryChecks.last?()
+        XCTAssertEqual(session.webViewPoolCount, 1)
+        XCTAssertIdentical(session.webView, secondView)
+    }
+
+    func testInactivePooledRendererTerminationRetiresOnlyThatSlot() throws {
+        var loads: [(WKWebView, URL?)] = []
+        let session = NotionWebSession(
+            loadRequest: { webView, request in loads.append((webView, request.url)) },
+            webViewFactory: { MutableURLWebView() },
+            hotWebViewPoolCapacity: 3
+        )
+        let first = try makePage(id: firstPageID, title: "First")
+        let second = try makePage(id: secondPageID, title: "Second")
+        session.updateHotPoolPageIDs([first.pageID, second.pageID])
+
+        session.activate(page: first)
+        let firstView = try XCTUnwrap(session.webView as? MutableURLWebView)
+        firstView.publishURL(first.canonicalURL)
+        session.webView(firstView, didCommit: nil)
+        session.webView(firstView, didFinish: nil)
+
+        session.activate(page: second)
+        let secondView = try XCTUnwrap(session.webView as? MutableURLWebView)
+        secondView.publishURL(second.canonicalURL)
+        session.webView(secondView, didCommit: nil)
+        session.webView(secondView, didFinish: nil)
+        let loadsBeforeCrash = loads.count
+
+        session.webViewWebContentProcessDidTerminate(firstView)
+
+        XCTAssertIdentical(session.webView, secondView)
+        XCTAssertEqual(session.state, .active)
+        XCTAssertEqual(session.webViewPoolCount, 1)
+        XCTAssertNil(firstView.navigationDelegate)
+        XCTAssertEqual(loads.count, loadsBeforeCrash)
+    }
+
     private func makePage(id: String, title: String) throws -> NotionPageReference {
         try NotionPageReference(
             validating: XCTUnwrap(URL(string: "https://www.notion.so/\(title)-\(id)"))
@@ -3285,4 +3636,13 @@ private final class SelectionEvaluationRecorder {
 
 private enum NotionWebSessionTestError: Error {
     case timeout
+}
+
+@MainActor
+private final class DispatchFlagBox {
+    var value: Bool
+
+    init(value: Bool) {
+        self.value = value
+    }
 }

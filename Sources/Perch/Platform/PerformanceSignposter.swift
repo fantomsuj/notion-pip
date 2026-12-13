@@ -15,6 +15,8 @@ enum PerformanceOperation: String, CaseIterable, Sendable {
     case shortcutPressToPresentationRequest = "ShortcutPressToPresentationRequest"
     case shortcutPressToUsefulContent = "ShortcutPressToUsefulContent"
     case peekRestash = "PeekRestash"
+    case spaPageSwitch = "SPAPageSwitch"
+    case hotPoolPageSwitch = "HotPoolPageSwitch"
 
     var isFirstOnly: Bool {
         switch self {
@@ -25,7 +27,7 @@ enum PerformanceOperation: String, CaseIterable, Sendable {
              .commitToUsefulContent, .interactionStateRestoreToUsefulContent,
              .rendererRecoveryToUsefulContent, .hiddenPanelWarmResume,
              .shortcutPressToPresentationRequest, .shortcutPressToUsefulContent,
-             .peekRestash:
+             .peekRestash, .spaPageSwitch, .hotPoolPageSwitch:
             false
         }
     }
@@ -145,6 +147,10 @@ final class AppPerformanceSignposter: PerformanceSignposting {
             state = presentationSignposter.beginInterval("ShortcutPressToUsefulContent")
         case .peekRestash:
             state = presentationSignposter.beginInterval("PeekRestash")
+        case .spaPageSwitch:
+            state = webViewSignposter.beginInterval("SPAPageSwitch")
+        case .hotPoolPageSwitch:
+            state = webViewSignposter.beginInterval("HotPoolPageSwitch")
         }
 
         let token = PerformanceIntervalToken(id: UUID())
@@ -246,6 +252,18 @@ final class AppPerformanceSignposter: PerformanceSignposting {
         case .peekRestash:
             presentationSignposter.endInterval(
                 "PeekRestash",
+                interval.state,
+                "outcome=\(outcome.rawValue, privacy: .public)"
+            )
+        case .spaPageSwitch:
+            webViewSignposter.endInterval(
+                "SPAPageSwitch",
+                interval.state,
+                "outcome=\(outcome.rawValue, privacy: .public)"
+            )
+        case .hotPoolPageSwitch:
+            webViewSignposter.endInterval(
+                "HotPoolPageSwitch",
                 interval.state,
                 "outcome=\(outcome.rawValue, privacy: .public)"
             )

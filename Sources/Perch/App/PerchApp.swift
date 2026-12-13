@@ -387,6 +387,15 @@ private final class AppComposition {
         runtime.onStashedLaunchRestored = { [weak self] in
             self?.markStashedLaunchRestored()
         }
+        runtime.onWorkingSetSnapshot = { [weak webSession] snapshot in
+            Self.syncWorkingSet(snapshot, in: webSession)
+        }
+        runtime.onPageVisitPersisted = { [weak webSession] in
+            Self.retainWorkingSetSnapshots(
+                in: webSession,
+                from: pageRepository
+            )
+        }
     }
 
     private static func retainWorkingSetSnapshots(
@@ -397,11 +406,26 @@ private final class AppComposition {
         Task { @MainActor [weak webSession] in
             guard let webSession else { return }
             guard let snapshot = try? await pageRepository.workingSet() else { return }
-            let pageIDs = Set(
-                (snapshot.pinnedPages + snapshot.recentPages).map(\.pageID)
-            )
-            webSession.evictInteractionSnapshots(retaining: pageIDs)
+            Self.syncWorkingSet(snapshot, in: webSession)
         }
+    }
+
+    private static func syncWorkingSet(
+        _ snapshot: PageWorkingSetSnapshot,
+        in webSession: NotionWebSession?
+    ) {
+        guard let webSession else { return }
+        let policy = PageWorkingSetPolicy.standard
+        let retainedIDs = policy.retainedRestorationIDs(
+            pinnedPages: snapshot.pinnedPages,
+            recentPages: snapshot.recentPages
+        )
+        webSession.evictInteractionSnapshots(retaining: retainedIDs)
+        let hotPoolIDs = policy.hotWebViewPoolIDs(
+            pinnedPages: snapshot.pinnedPages,
+            recentPages: snapshot.recentPages
+        )
+        webSession.updateHotPoolPageIDs(hotPoolIDs)
     }
 }
 

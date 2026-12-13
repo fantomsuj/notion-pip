@@ -84,6 +84,41 @@ final class NotionWebLifecycleControllerTests: XCTestCase {
         XCTAssertEqual(evictionCount, 1)
     }
 
+    func testMemoryFootprintThresholdDrainsInactivePoolBeforeEvictingActiveView() {
+        var evictionCount = 0
+        var poolTrimCount = 0
+        var memoryActions: [@MainActor () -> Void] = []
+        let state = FootprintBox(bytes: 950 * 1024 * 1024)
+        let controller = NotionWebLifecycleController(
+            initialState: .active,
+            memoryCheckInterval: 900,
+            memoryHighWaterBytes: 900 * 1024 * 1024,
+            scheduleMemoryCheck: { _, action in
+                memoryActions.append(action)
+                return AnyCancellable {}
+            },
+            readMemoryFootprintBytes: { state.bytes }
+        )
+        controller.onEvictionRequested = { evictionCount += 1 }
+        controller.onMemoryThresholdExceeded = {
+            if poolTrimCount == 0 {
+                poolTrimCount += 1
+                return true
+            }
+            return false
+        }
+        controller.panelDidHide()
+        controller.suspend(hasWebView: true)
+
+        memoryActions.last?()
+        XCTAssertEqual(poolTrimCount, 1)
+        XCTAssertEqual(evictionCount, 0)
+        XCTAssertEqual(memoryActions.count, 2)
+
+        memoryActions.last?()
+        XCTAssertEqual(evictionCount, 1)
+    }
+
     func testShowingWithoutRetainedViewRequestsActivePageLoad() {
         let controller = NotionWebLifecycleController(initialState: .suspended)
         controller.panelDidHide()

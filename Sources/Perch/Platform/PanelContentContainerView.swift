@@ -1,4 +1,5 @@
 import AppKit
+import WebKit
 
 /// Hosts the PiP panel's content and can hold it at a fixed size while the
 /// panel's frame animates.
@@ -10,7 +11,7 @@ import AppKit
 /// the window, so the page is laid out once.
 @MainActor
 final class PanelContentContainerView: NSView {
-    let content: NSView
+    private(set) var content: NSView
     private(set) var frozenContentSize: CGSize?
 
     init(content: NSView) {
@@ -30,6 +31,17 @@ final class PanelContentContainerView: NSView {
 
     var isContentFrozen: Bool {
         frozenContentSize != nil
+    }
+
+    /// Replaces the hosted root view while keeping the container's current
+    /// geometry and freeze state intact.
+    func swapContent(to newContent: NSView) {
+        guard content !== newContent else { return }
+        content.removeFromSuperview()
+        content = newContent
+        newContent.autoresizingMask = []
+        addSubview(newContent)
+        layoutContent()
     }
 
     /// Holds the content at `size`, centered, until `unfreezeContent()`.
@@ -66,5 +78,80 @@ final class PanelContentContainerView: NSView {
         if content.frame != frame {
             content.frame = frame
         }
+    }
+}
+
+/// Hosts the active and parked `WKWebView` instances from Perch's hot LRU pool
+/// so switching between pooled pages only toggles view visibility instead of
+/// tearing down and re-attaching WebKit layer trees.
+@MainActor
+final class PanelWebViewHostView: NSView {
+    private(set) var activeWebView: WKWebView?
+    private(set) var hostedWebViews: [WKWebView] = []
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        clipsToBounds = true
+        autoresizesSubviews = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("PanelWebViewHostView is created in code")
+    }
+
+    /// Synchronizes the mounted pool views and swaps visibility to `activeWebView`.
+    func update(activeWebView: WKWebView?, pooledWebViews: [WKWebView]) {
+        var desired: [WKWebView] = []
+        var seen: Set<ObjectIdentifier> = []
+        for view in pooledWebViews where seen.insert(ObjectIdentifier(view)).inserted {
+            desired.append(view)
+        }
+        if let activeWebView, seen.insert(ObjectIdentifier(activeWebView)).inserted {
+            desired.append(activeWebView)
+        }
+
+        let desiredSet = Set(desired.map(ObjectIdentifier.init))
+        for existing in hostedWebViews where !desiredSet.contains(ObjectIdentifier(existing)) {
+            if existing.superview === self {
+                existing.removeFromSuperview()
+            }
+        }
+
+        for view in desired {
+            if view.superview !== self {
+                view.autoresizingMask = []
+                view.frame = bounds
+                addSubview(view)
+            }
+        }
+
+        self.activeWebView = activeWebView
+        hostedWebViews = desired
+
+        for view in desired {
+            let isActive = view === activeWebView
+            if isActive, view.frame != bounds {
+                view.frame = bounds
+            }
+            if view.isHidden == isActive {
+                view.isHidden = !isActive
+            }
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        layoutActiveWebView()
+    }
+
+    override func layout() {
+        super.layout()
+        layoutActiveWebView()
+    }
+
+    private func layoutActiveWebView() {
+        guard let activeWebView, activeWebView.frame != bounds else { return }
+        activeWebView.frame = bounds
     }
 }

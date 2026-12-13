@@ -166,6 +166,53 @@ final class PageWorkingSetPolicyTests: XCTestCase {
         XCTAssertEqual(recentPages.pages.map(\.pageID), [active.pageID, pinned.pageID])
     }
 
+    func testHotWebViewPoolSelectsTopPinnedPagesAndFallsBackToRecents() throws {
+        let policy = PageWorkingSetPolicy(pinLimit: 7, recentLimit: 7, hotWebViewPoolLimit: 3)
+        let pin1 = try snapshot(id: "11111111111111111111111111111111", time: 10)
+        let pin2 = try snapshot(id: "22222222222222222222222222222222", time: 20)
+        let pin3 = try snapshot(id: "33333333333333333333333333333333", time: 30)
+        let pin4 = try snapshot(id: "44444444444444444444444444444444", time: 5)
+        let recent1 = try snapshot(id: "55555555555555555555555555555555", time: 40)
+        let recent2 = try snapshot(id: "66666666666666666666666666666666", time: 35)
+
+        let fullPins = policy.hotWebViewPoolPages(
+            pinnedPages: [pin4, pin1, pin3, pin2],
+            recentPages: [recent1, recent2]
+        )
+        XCTAssertEqual(fullPins.map(\.pageID), [pin3.pageID, pin2.pageID, pin1.pageID])
+
+        let pinsPlusRecent = policy.hotWebViewPoolPages(
+            pinnedPages: [pin1],
+            recentPages: [recent2, recent1]
+        )
+        XCTAssertEqual(pinsPlusRecent.map(\.pageID), [pin1.pageID, recent1.pageID, recent2.pageID])
+    }
+
+    func testNextEvictableHotWebViewIDPrefersLeastRecentlyUsedNonActiveSlot() {
+        let policy = PageWorkingSetPolicy.standard
+
+        XCTAssertEqual(
+            policy.nextEvictableHotWebViewID(
+                from: ["aaaa", "bbbb", "cccc"],
+                activePageID: "AAAA"
+            ),
+            "bbbb"
+        )
+        XCTAssertEqual(
+            policy.nextEvictableHotWebViewID(
+                from: ["aaaa", "bbbb"],
+                activePageID: "bbbb"
+            ),
+            "aaaa"
+        )
+        XCTAssertNil(
+            policy.nextEvictableHotWebViewID(
+                from: ["aaaa"],
+                activePageID: "aaaa"
+            )
+        )
+    }
+
     private func snapshot(id: String, time: TimeInterval) throws -> StoredPageSnapshot {
         let page = try NotionPageReference(
             validating: XCTUnwrap(URL(string: "https://www.notion.so/Page-\(id)"))

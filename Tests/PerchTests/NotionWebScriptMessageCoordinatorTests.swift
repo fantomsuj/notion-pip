@@ -323,6 +323,156 @@ final class NotionWebScriptMessageCoordinatorTests: XCTestCase {
         XCTAssertTrue(controller.userScripts.isEmpty)
     }
 
+    func testSPANavigationBridgeValidatesTrustedMessagesWorkspaceCompatibilityAndPaths() throws {
+        let requestID = UUID()
+        let pageID = "0123456789abcdef0123456789abcdef"
+        let validBody: [String: Any] = [
+            "requestID": requestID.uuidString,
+            "targetPageID": pageID.uppercased(),
+            "state": "ready",
+        ]
+
+        XCTAssertEqual(
+            NotionSPANavigationBridge.message(
+                from: validBody,
+                isMainFrame: true,
+                scheme: "https",
+                host: "www.notion.so"
+            ),
+            NotionSPANavigationMessage(
+                requestID: requestID,
+                targetPageID: pageID,
+                state: .ready
+            )
+        )
+        XCTAssertNil(
+            NotionSPANavigationBridge.message(
+                from: validBody,
+                isMainFrame: false,
+                scheme: "https",
+                host: "www.notion.so"
+            )
+        )
+        XCTAssertNil(
+            NotionSPANavigationBridge.message(
+                from: validBody,
+                isMainFrame: true,
+                scheme: "https",
+                host: "evil.example"
+            )
+        )
+
+        let sameWorkspaceA = try XCTUnwrap(URL(string: "https://www.notion.so/acme/First-0123456789abcdef0123456789abcdef"))
+        let sameWorkspaceB = try XCTUnwrap(URL(string: "https://www.notion.com/acme/Second-fedcba9876543210fedcba9876543210"))
+        let otherWorkspaceB = try XCTUnwrap(URL(string: "https://www.notion.so/other/Second-fedcba9876543210fedcba9876543210"))
+        let appHostB = try XCTUnwrap(URL(string: "https://app.notion.com/acme/Second-fedcba9876543210fedcba9876543210"))
+
+        XCTAssertTrue(NotionSPANavigationBridge.canRouteInPlace(from: sameWorkspaceA, to: sameWorkspaceB))
+        XCTAssertFalse(NotionSPANavigationBridge.canRouteInPlace(from: sameWorkspaceA, to: sameWorkspaceA))
+        XCTAssertFalse(NotionSPANavigationBridge.canRouteInPlace(from: sameWorkspaceA, to: otherWorkspaceB))
+        XCTAssertFalse(NotionSPANavigationBridge.canRouteInPlace(from: sameWorkspaceA, to: appHostB))
+        XCTAssertEqual(
+            NotionSPANavigationBridge.hyphenatedPageID(pageID),
+            "01234567-89ab-cdef-0123-456789abcdef"
+        )
+        XCTAssertEqual(
+            NotionSPANavigationBridge.targetRelativePath(
+                for: try XCTUnwrap(URL(string: "https://www.notion.com/acme/Second-fedcba9876543210fedcba9876543210?pvs=4")),
+                pageID: "fedcba9876543210fedcba9876543210"
+            ),
+            "/acme/Second-fedcba9876543210fedcba9876543210?pvs=4"
+        )
+        XCTAssertTrue(
+            NotionWebScriptMessageCoordinator.handlerNames.contains(
+                NotionSPANavigationBridge.handlerName
+            )
+        )
+    }
+
+    func testSPANavigationScriptsDispatchInPageTransitionAndPostReadyToIsolatedWorld() async throws {
+        let coordinator = NotionWebScriptMessageCoordinator()
+        let delegate = SPANavigationDelegateRecorder()
+        coordinator.delegate = delegate
+        let configuration = WKWebViewConfiguration()
+        let generation = coordinator.install(in: configuration.userContentController)
+        defer { coordinator.remove(from: configuration.userContentController) }
+
+        let targetPageID = "fedcba9876543210fedcba9876543210"
+        let targetHyphenated = try XCTUnwrap(
+            NotionSPANavigationBridge.hyphenatedPageID(targetPageID)
+        )
+        let webView = WKWebView(
+            frame: .init(x: 0, y: 0, width: 420, height: 320),
+            configuration: configuration
+        )
+        let html = """
+        <!doctype html>
+        <html>
+        <body>
+          <div id="notion-app">
+            <div class="notion-frame">
+              <div class="notion-page-content" style="width: 300px; height: 200px;">
+                <a id="target-link" href="/Second-\(targetPageID)">Second</a>
+              </div>
+            </div>
+          </div>
+          <script>
+            document.getElementById('target-link').addEventListener('click', (event) => {
+              event.preventDefault();
+              window.history.pushState(null, '', '/Second-\(targetPageID)');
+              const next = document.createElement('div');
+              next.className = 'notion-page-content';
+              next.setAttribute('data-block-id', '\(targetHyphenated)');
+              next.style.width = '300px';
+              next.style.height = '200px';
+              next.textContent = 'Loaded';
+              document.querySelector('.notion-frame').replaceChildren(next);
+            });
+          </script>
+        </body>
+        </html>
+        """
+        webView.loadHTMLString(
+            html,
+            baseURL: try XCTUnwrap(
+                URL(string: "https://www.notion.so/First-0123456789abcdef0123456789abcdef")
+            )
+        )
+        try await waitUntil {
+            let ready = try? await webView.evaluateJavaScript(
+                "document.readyState === 'complete' && Boolean(document.getElementById('target-link'))"
+            ) as? Bool
+            return ready == true
+        }
+
+        let requestID = UUID()
+        let request = NotionSPANavigationRequest(
+            requestID: requestID,
+            targetPageID: targetPageID,
+            targetURL: try XCTUnwrap(URL(string: "https://www.notion.so/Second-\(targetPageID)")),
+            targetRelativePath: "/Second-\(targetPageID)",
+            targetHyphenatedID: targetHyphenated
+        )
+        var dispatchedResult: Bool?
+        NotionWebSession.performSPANavigation(in: webView, request: request) { dispatched in
+            dispatchedResult = dispatched
+        }
+
+        try await waitUntil { dispatchedResult != nil && !delegate.messages.isEmpty }
+        XCTAssertEqual(dispatchedResult, true)
+        XCTAssertEqual(
+            delegate.messages,
+            [
+                NotionSPANavigationMessage(
+                    requestID: requestID,
+                    targetPageID: targetPageID,
+                    state: .ready
+                ),
+            ]
+        )
+        XCTAssertEqual(delegate.generations, [generation])
+    }
+
     private func waitUntil(
         timeout: Duration = .seconds(3),
         _ condition: @escaping @MainActor () async -> Bool
@@ -361,4 +511,37 @@ private final class UsefulContentMessageRecorder: NSObject, WKScriptMessageHandl
 
 private enum UsefulContentMessageTestError: Error {
     case timeout
+}
+
+@MainActor
+private final class SPANavigationDelegateRecorder: NotionWebScriptMessageHandling {
+    private(set) var messages: [NotionSPANavigationMessage] = []
+    private(set) var generations: [UInt] = []
+
+    func handleEditorActivity(
+        _: NotionEditorActivity,
+        from _: WKWebView?,
+        generation _: UInt
+    ) {}
+
+    func handleScrollSnapshot(
+        _: NotionScrollSnapshot,
+        from _: WKWebView?,
+        generation _: UInt
+    ) {}
+
+    func handleUsefulContent(
+        _: NotionUsefulContentMessage,
+        from _: WKWebView?,
+        generation _: UInt
+    ) {}
+
+    func handleSPANavigation(
+        _ message: NotionSPANavigationMessage,
+        from _: WKWebView?,
+        generation: UInt
+    ) {
+        messages.append(message)
+        generations.append(generation)
+    }
 }

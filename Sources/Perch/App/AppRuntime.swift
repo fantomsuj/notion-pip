@@ -54,6 +54,8 @@ final class AppRuntime: ObservableObject, ApplicationURLHandling {
     weak var settingsWindowPresenter: (any SettingsWindowPresenting)?
     var persistentStoreRecoveryAction: @MainActor () -> Void = {}
     var onStashedLaunchRestored: (@MainActor () -> Void)?
+    var onWorkingSetSnapshot: (@MainActor (PageWorkingSetSnapshot) -> Void)?
+    var onPageVisitPersisted: (@MainActor () -> Void)?
     var restorePinnedPageTask: Task<Void, Never>?
     var persistPinnedPageTask: Task<Void, Never>?
     /// Saves a renamed page once the renaming stops. See `refreshActivePageInPlace(_:)`.

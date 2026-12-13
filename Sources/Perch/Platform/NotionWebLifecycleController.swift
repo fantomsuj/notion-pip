@@ -23,6 +23,10 @@ final class NotionWebLifecycleController: ObservableObject {
     @Published private(set) var visibility: Visibility = .visible
 
     var onEvictionRequested: (@MainActor () -> Void)?
+    /// Called when the hidden RSS check exceeds `memoryHighWaterBytes`. Return
+    /// `true` when non-active pooled web views were evicted to relieve memory
+    /// so the active view stays warm; return `false` to evict the active view.
+    var onMemoryThresholdExceeded: (@MainActor () -> Bool)?
 
     private var stateBeforeSuspension: NotionWebSessionState = .unloaded
     private var evictionIsProtected = false
@@ -144,7 +148,11 @@ final class NotionWebLifecycleController: ObservableObject {
                let footprintBytes = self.readMemoryFootprintBytes(),
                footprintBytes > self.memoryHighWaterBytes
             {
-                self.requestEvictionIfEligible()
+                if self.onMemoryThresholdExceeded?() == true {
+                    self.scheduleMemoryFootprintCheck()
+                } else {
+                    self.requestEvictionIfEligible()
+                }
             } else {
                 self.scheduleMemoryFootprintCheck()
             }

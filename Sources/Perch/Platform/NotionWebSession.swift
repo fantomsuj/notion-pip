@@ -29,6 +29,20 @@ typealias NotionWebSnapshotCapturer = @MainActor (
 ) -> Void
 typealias NotionWebFootprintReader = @MainActor (WKWebView) -> UInt64?
 
+struct NotionSPANavigationRequest: Equatable, Sendable {
+    let requestID: UUID
+    let targetPageID: String
+    let targetURL: URL
+    let targetRelativePath: String
+    let targetHyphenatedID: String?
+}
+
+typealias NotionWebSPANavigator = @MainActor (
+    WKWebView,
+    NotionSPANavigationRequest,
+    @escaping @MainActor (Bool) -> Void
+) -> Void
+
 @MainActor
 protocol NotionPageLoading: AnyObject {
     var webViewRetention: WebViewRetention { get }
@@ -97,7 +111,48 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         case failed(pageID: String)
     }
 
+    private struct PendingSPANavigation {
+        let requestID: UUID
+        let targetPage: NotionPageReference
+        let fallbackPlan: NotionPageStateRestorationCoordinator.RestorationPlan
+        let webView: WKWebView
+        let generation: UInt
+        var timeout: AnyCancellable?
+    }
+
+    @MainActor
+    private final class WebViewSlot {
+        let webView: WKWebView
+        let scriptMessageCoordinator: NotionWebScriptMessageCoordinator
+        var bridgeGeneration: UInt = 0
+        var urlObservation: NSKeyValueObservation?
+        var titleObservation: NSKeyValueObservation?
+        var page: NotionPageReference?
+        var loadedPageID: String?
+        var loadedRequestURL: URL?
+        var detachedPageID: String?
+        var webContentRecoveryState: WebContentRecoveryState = .ready
+        var deferredRendererRecoveryPageID: String?
+        var savedEditorSelection: (
+            pageID: String,
+            snapshot: NotionEditorSelectionSnapshot
+        )?
+        var sessionState: NotionWebSessionState = .unloaded
+        var lastAccessedOrder: UInt64
+
+        init(
+            webView: WKWebView,
+            scriptMessageCoordinator: NotionWebScriptMessageCoordinator,
+            lastAccessedOrder: UInt64
+        ) {
+            self.webView = webView
+            self.scriptMessageCoordinator = scriptMessageCoordinator
+            self.lastAccessedOrder = lastAccessedOrder
+        }
+    }
+
     @Published private(set) var webView: WKWebView?
+    @Published private(set) var pooledWebViews: [WKWebView] = []
     @Published private(set) var coldWakeSnapshotImage: NSImage?
     var state: NotionWebSessionState {
         lifecycleController.state
@@ -129,20 +184,31 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     private let focusWebView: @MainActor (WKWebView) -> Void
     private let commandPaletteShortcutSender: @MainActor (WKWebView) -> Void
     private let invalidateURLObservation: NotionWebURLObservationInvalidator
+    private let removeActivityBridge: NotionWebActivityBridgeRemover
     private let usefulContentDocumentIdentifierReader:
         NotionUsefulContentDocumentIdentifierReader
-    private let scriptMessageCoordinator: NotionWebScriptMessageCoordinator
     private let performanceSignposter: (any PerformanceSignposting)?
     private let snapshotStore: NotionPageSnapshotStore
     private let snapshotCapturer: NotionWebSnapshotCapturer
     private let webContentFootprintReader: NotionWebFootprintReader
     private let scheduleColdWakeSnapshotFallback: NotionWebEvictionScheduler
     private let coldWakeSnapshotFallbackDelay: TimeInterval
+    private let spaNavigator: NotionWebSPANavigator
+    private let spaNavigationTimeout: TimeInterval
+    private let scheduleSPANavigationTimeout: NotionWebEvictionScheduler
+    private let workingSetPolicy: PageWorkingSetPolicy
+    private let hotWebViewPoolCapacity: Int
+    private var hotPoolEligiblePageIDs: Set<String> = []
+    private var activeSlot: WebViewSlot?
+    private var pooledSlots: [WebViewSlot] = []
+    private var poolAccessClock: UInt64 = 0
+    private var bridgeGenerationCounter: UInt = 0
+    private var pendingSPANavigation: PendingSPANavigation?
+    private var spaSwitchToken: PerformanceIntervalToken?
+    private var reusableForSPANavigation = false
     private var snapshotCaptureGeneration: UInt = 0
     private var coldWakeSnapshotFallbackTimer: AnyCancellable?
     private var coldWakeSnapshotGeneration: UInt = 0
-    private var urlObservation: NSKeyValueObservation?
-    private var titleObservation: NSKeyValueObservation?
     private var lifecycleObservation: AnyCancellable?
     private var memoryPressureSource: DispatchSourceMemoryPressure?
     /// The page or custom URL whose renderer died while the panel was hidden.
@@ -277,6 +343,25 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
 
     var webViewRetention: WebViewRetention {
         webView == nil ? .evicted : .warm
+    }
+
+    var webViewPoolCount: Int {
+        pooledSlots.count
+    }
+
+    /// Page IDs of parked non-active pooled views, ordered least-recently-used first.
+    var inactivePooledPageIDs: [String] {
+        inactiveSlotsInLRUOrder().compactMap(\.loadedPageID)
+    }
+
+    private var currentBridgeGeneration: UInt {
+        activeSlot?.bridgeGeneration ?? 0
+    }
+
+    /// Updates the set of pinned / daily-driver page IDs eligible to stay warm in
+    /// the bounded LRU `WKWebView` pool.
+    func updateHotPoolPageIDs(_ pageIDs: Set<String>) {
+        hotPoolEligiblePageIDs = Set(pageIDs.map { workingSetPolicy.canonicalID($0) })
     }
 
     #if PERCH_DEVELOPER
@@ -418,7 +503,14 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
             NotionWebSession.captureSnapshot(of:completion:),
         coldWakeSnapshotFallbackDelay: TimeInterval = NotionWebSession.coldWakeSnapshotFallbackDelay,
         scheduleColdWakeSnapshotFallback: @escaping NotionWebEvictionScheduler =
-            NotionWebSession.scheduleOnMainActor(after:action:)
+            NotionWebSession.scheduleOnMainActor(after:action:),
+        spaNavigator: @escaping NotionWebSPANavigator =
+            NotionWebSession.performSPANavigation(in:request:completion:),
+        spaNavigationTimeout: TimeInterval = NotionWebSession.spaNavigationTimeout,
+        scheduleSPANavigationTimeout: @escaping NotionWebEvictionScheduler =
+            NotionWebSession.scheduleOnMainActor(after:action:),
+        hotWebViewPoolCapacity: Int = NotionWebSession.defaultHotWebViewPoolCapacity,
+        workingSetPolicy: PageWorkingSetPolicy = .standard
     ) {
         self.webView = nil
         self.scheduleCaptureTimeout = scheduleCaptureTimeout
@@ -454,21 +546,23 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         self.focusWebView = focusWebView
         self.commandPaletteShortcutSender = commandPaletteShortcutSender
         self.invalidateURLObservation = invalidateURLObservation
+        self.removeActivityBridge = removeActivityBridge
         self.usefulContentDocumentIdentifierReader =
             usefulContentDocumentIdentifierReader
-        scriptMessageCoordinator = NotionWebScriptMessageCoordinator(
-            removeBridges: removeActivityBridge
-        )
         self.performanceSignposter = performanceSignposter
         self.snapshotStore = snapshotStore ?? NotionPageSnapshotStore()
         self.snapshotCapturer = snapshotCapturer
         self.webContentFootprintReader = webContentFootprintReader
         self.coldWakeSnapshotFallbackDelay = coldWakeSnapshotFallbackDelay
         self.scheduleColdWakeSnapshotFallback = scheduleColdWakeSnapshotFallback
+        self.spaNavigator = spaNavigator
+        self.spaNavigationTimeout = spaNavigationTimeout
+        self.scheduleSPANavigationTimeout = scheduleSPANavigationTimeout
+        self.workingSetPolicy = workingSetPolicy
+        self.hotWebViewPoolCapacity = max(1, hotWebViewPoolCapacity)
         super.init()
         footprintReaderBox = { [weak self] in
-            guard let self, let webView = self.webView else { return nil }
-            return self.webContentFootprintReader(webView)
+            self?.totalWebContentFootprintBytes()
         }
         browserLogin.onStateChange = { [weak self] state in
             self?.browserLoginState = state
@@ -478,27 +572,57 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         }
         browserLogin.currentPage = { [weak self] in self?.activePage }
         browserLogin.currentView = { [weak self] in self?.webView }
-        scriptMessageCoordinator.delegate = self
         lifecycleObservation = lifecycleController.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
         lifecycleController.onEvictionRequested = { [weak self] in
             self?.tearDownEvictedWebView()
         }
+        lifecycleController.onMemoryThresholdExceeded = { [weak self] in
+            self?.evictLeastRecentlyUsedInactiveSlot() ?? false
+        }
         if let webView {
-            configure(webView)
+            let slot = registerSlot(for: webView)
+            activateSlot(slot)
         }
         installMemoryPressureSource()
     }
 
-    private func configure(_ webView: WKWebView) {
-        self.webView = webView
-        let generation = scriptMessageCoordinator.install(
+    private func nextPoolAccessOrder() -> UInt64 {
+        poolAccessClock &+= 1
+        return poolAccessClock
+    }
+
+    private func registerSlot(for webView: WKWebView) -> WebViewSlot {
+        let coordinator = NotionWebScriptMessageCoordinator(
+            removeBridges: removeActivityBridge,
+            nextGeneration: { [weak self] in
+                guard let self else { return 0 }
+                self.bridgeGenerationCounter &+= 1
+                return self.bridgeGenerationCounter
+            }
+        )
+        coordinator.delegate = self
+        let slot = WebViewSlot(
+            webView: webView,
+            scriptMessageCoordinator: coordinator,
+            lastAccessedOrder: nextPoolAccessOrder()
+        )
+        attachBridgesAndObservers(to: slot)
+        pooledSlots.append(slot)
+        syncPublishedPooledWebViews()
+        return slot
+    }
+
+    private func attachBridgesAndObservers(to slot: WebViewSlot) {
+        let webView = slot.webView
+        let generation = slot.scriptMessageCoordinator.install(
             in: webView.configuration.userContentController
         )
+        slot.bridgeGeneration = generation
         webView.navigationDelegate = self
         webView.uiDelegate = self
-        urlObservation = webView.observe(\.url, options: [.new]) { [weak self] webView, _ in
+        slot.urlObservation = webView.observe(\.url, options: [.new]) { [weak self] webView, _ in
             MainActor.assumeIsolated {
                 self?.browserLoginRouteDidChange(to: webView.url)
                 self?.adoptResolvedPage(
@@ -509,7 +633,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
                 self?.retryPendingUsefulContentMessage()
             }
         }
-        titleObservation = webView.observe(\.title, options: [.new]) { [weak self] webView, _ in
+        slot.titleObservation = webView.observe(\.title, options: [.new]) { [weak self] webView, _ in
             MainActor.assumeIsolated {
                 self?.adoptResolvedPage(
                     at: webView.url,
@@ -521,26 +645,68 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         }
     }
 
-    private func refreshDOMBridges(afterTerminationOf webView: WKWebView) {
-        guard isCurrent(webView) else { return }
-        if let urlObservation {
-            invalidateURLObservation(urlObservation)
-            self.urlObservation = nil
+    private func syncPublishedPooledWebViews() {
+        let views = pooledSlots.map(\.webView)
+        if pooledWebViews.count != views.count
+            || zip(pooledWebViews, views).contains(where: { $0 !== $1 })
+        {
+            pooledWebViews = views
         }
-        titleObservation?.invalidate()
-        titleObservation = nil
-        scriptMessageCoordinator.remove(from: webView.configuration.userContentController)
-        configure(webView)
+    }
+
+    private func saveActiveSlotState(
+        page: NotionPageReference? = nil,
+        sessionState: NotionWebSessionState? = nil
+    ) {
+        guard let activeSlot else { return }
+        if let page {
+            activeSlot.page = page
+        }
+        activeSlot.loadedPageID = loadedPageID
+        activeSlot.loadedRequestURL = loadedRequestURL
+        activeSlot.detachedPageID = detachedPageID
+        activeSlot.webContentRecoveryState = webContentRecoveryState
+        activeSlot.deferredRendererRecoveryPageID = deferredRendererRecoveryPageID
+        activeSlot.savedEditorSelection = savedEditorSelection
+        if let sessionState {
+            activeSlot.sessionState = sessionState
+        }
+    }
+
+    private func activateSlot(_ slot: WebViewSlot) {
+        slot.lastAccessedOrder = nextPoolAccessOrder()
+        activeSlot = slot
+        webView = slot.webView
+        loadedPageID = slot.loadedPageID
+        loadedRequestURL = slot.loadedRequestURL
+        detachedPageID = slot.detachedPageID
+        webContentRecoveryState = slot.webContentRecoveryState
+        deferredRendererRecoveryPageID = slot.deferredRendererRecoveryPageID
+        savedEditorSelection = slot.savedEditorSelection
+        syncPublishedPooledWebViews()
+    }
+
+    private func refreshDOMBridges(afterTerminationOf webView: WKWebView) {
+        guard let slot = activeSlot, slot.webView === webView else { return }
+        if let urlObservation = slot.urlObservation {
+            invalidateURLObservation(urlObservation)
+            slot.urlObservation = nil
+        }
+        slot.titleObservation?.invalidate()
+        slot.titleObservation = nil
+        slot.scriptMessageCoordinator.remove(from: webView.configuration.userContentController)
+        attachBridgesAndObservers(to: slot)
     }
 
     @discardableResult
     private func ensureWebView() -> WKWebView {
-        if let webView {
-            return webView
+        if let activeSlot {
+            return activeSlot.webView
         }
         let constructionToken = performanceSignposter?.begin(.webViewConstruction)
         let webView = webViewFactory()
-        configure(webView)
+        let slot = registerSlot(for: webView)
+        activateSlot(slot)
         performanceSignposter?.end(constructionToken, outcome: .success)
         return webView
     }
@@ -560,11 +726,72 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     /// Notion page if the useful-content DOM probe has not reported yet.
     static let coldWakeSnapshotFallbackDelay: TimeInterval = 3.0
 
+    /// Maximum time to wait for an in-page Notion SPA route transition before
+    /// falling back to a full `WKWebView.load(URLRequest)`.
+    static let spaNavigationTimeout: TimeInterval = 0.35
+
+    /// Default bounded number of live `WKWebView` instances kept warm in the
+    /// hot LRU pool for top pinned pages.
+    static let defaultHotWebViewPoolCapacity = PageWorkingSetPolicy.defaultHotWebViewPoolLimit
+
+    static func performSPANavigation(
+        in webView: WKWebView,
+        request: NotionSPANavigationRequest,
+        completion: @escaping @MainActor (Bool) -> Void
+    ) {
+        Task { @MainActor [weak webView] in
+            guard let webView else {
+                completion(false)
+                return
+            }
+            let watcherArgs: [String: Any] = [
+                "requestID": request.requestID.uuidString,
+                "targetPageID": request.targetPageID,
+                "targetHyphenatedID": request.targetHyphenatedID ?? "",
+                "timeoutMilliseconds": Int(Self.spaNavigationTimeout * 1_000) + 150,
+            ]
+            _ = try? await webView.callAsyncJavaScript(
+                NotionSPANavigationBridge.startWatcherScript,
+                arguments: watcherArgs,
+                in: nil,
+                contentWorld: NotionBridgeContentWorld.world
+            )
+            let dispatchArgs: [String: Any] = [
+                "targetPageID": request.targetPageID,
+                "targetPath": request.targetRelativePath,
+            ]
+            let dispatched = (try? await webView.callAsyncJavaScript(
+                NotionSPANavigationBridge.dispatchScript,
+                arguments: dispatchArgs,
+                in: nil,
+                contentWorld: .page
+            ) as? Bool) ?? false
+            completion(dispatched)
+        }
+    }
+
     static func readWebContentFootprintBytes(for webView: WKWebView) -> UInt64? {
         guard let pid = WebContentProcessIdentifier.read(from: webView) else {
             return nil
         }
         return ProcessResourceReader.read(pid: pid)?.footprintBytes
+    }
+
+    private func totalWebContentFootprintBytes() -> UInt64? {
+        guard !pooledSlots.isEmpty else { return nil }
+        var seenPIDs: Set<pid_t> = []
+        var totalBytes: UInt64 = 0
+        var hasReading = false
+        for slot in pooledSlots {
+            if let pid = WebContentProcessIdentifier.read(from: slot.webView) {
+                guard seenPIDs.insert(pid).inserted else { continue }
+            }
+            if let bytes = webContentFootprintReader(slot.webView) {
+                totalBytes &+= bytes
+                hasReading = true
+            }
+        }
+        return hasReading ? totalBytes : nil
     }
 
     static func captureSnapshot(
@@ -605,8 +832,71 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         restoration: DurablePageRestoration?
     ) {
         isCreatingNewPage = false
+        let wasCustomURL = activeCustomURL != nil
         activeCustomURL = nil
-        guard activePage?.canonicalURL != page.canonicalURL else {
+        guard wasCustomURL || activePage?.canonicalURL != page.canonicalURL else {
+            return
+        }
+
+        cancelPendingSPANavigation(outcome: .cancelled)
+
+        // Check for a hot LRU pool hit before disturbing the outgoing view.
+        if let targetSlot = hotPoolSlot(for: page.pageID),
+           targetSlot !== activeSlot
+        {
+            if let outgoingPage = activePage, let outgoingWebView = webView {
+                browserLogin.cancel()
+                invalidateEditorSelection()
+                if shouldParkActiveSlot(for: outgoingPage) {
+                    parkActiveSlot(outgoingPage)
+                } else {
+                    if webContentRecoveryState == .ready {
+                        captureState(of: outgoingWebView, for: outgoingPage)
+                    }
+                    if let outgoingSlot = activeSlot {
+                        retireSlot(outgoingSlot)
+                    }
+                }
+            } else if wasCustomURL, let outgoingSlot = activeSlot {
+                browserLogin.cancel()
+                invalidateEditorSelection()
+                retireSlot(outgoingSlot)
+            }
+
+            let hotSwitchToken = performanceSignposter?.begin(.hotPoolPageSwitch)
+            activePage = page
+            revealTopControls()
+            pageStateRestoration.prepareActivation(of: page, restoration: restoration)
+            activateSlot(targetSlot)
+            clearColdWakeSnapshot()
+            let targetState: NotionWebSessionState =
+                targetSlot.sessionState == .active ? .active : .loading
+            if panelIsVisible {
+                lifecycleController.setState(targetState)
+                if targetState == .active {
+                    let targetWebView = targetSlot.webView
+                    let targetPageID = page.pageID
+                    let generation = attachmentGeneration
+                    scheduleAfterAttachment { [weak self, weak targetWebView] in
+                        guard let self,
+                              self.attachmentGeneration == generation,
+                              let targetWebView,
+                              self.panelIsVisible,
+                              self.webView === targetWebView,
+                              self.activePage?.pageID == targetPageID,
+                              self.loadedPageID == targetPageID
+                        else {
+                            return
+                        }
+                        self.focusWebView(targetWebView)
+                    }
+                }
+            } else {
+                snapshotStore.preload(pageID: page.pageID)
+                lifecycleController.setState(targetState)
+                suspendWebViewIfNeeded()
+            }
+            performanceSignposter?.end(hotSwitchToken, outcome: .success)
             return
         }
 
@@ -616,10 +906,16 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
             if outgoingPage.pageID == page.pageID {
                 pageStateRestoration.discardCachedState(for: page.pageID)
                 releaseOutgoingPage(outgoingPage, from: webView, capturingState: false)
+            } else if shouldParkActiveSlot(for: outgoingPage) {
+                parkActiveSlot(outgoingPage)
+                prepareSlotForPoolMiss()
             } else {
                 releaseOutgoingPage(outgoingPage, from: webView, capturingState: true)
             }
+        } else if wasCustomURL {
+            reusableForSPANavigation = false
         }
+
         activePage = page
         webContentRecoveryState = .ready
         revealTopControls()
@@ -637,9 +933,22 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     }
 
     func reloadPinnedPage(_ page: NotionPageReference) {
+        cancelPendingSPANavigation(outcome: .cancelled)
+        reusableForSPANavigation = false
         browserLogin.cancel()
         invalidateEditorSelection()
         activeCustomURL = nil
+        if let targetSlot = hotPoolSlot(for: page.pageID), targetSlot !== activeSlot {
+            if let outgoingPage = activePage, shouldParkActiveSlot(for: outgoingPage) {
+                parkActiveSlot(outgoingPage)
+            } else if let outgoingSlot = activeSlot {
+                if let outgoingPage = activePage, webContentRecoveryState == .ready {
+                    captureState(of: outgoingSlot.webView, for: outgoingPage)
+                }
+                retireSlot(outgoingSlot)
+            }
+            activateSlot(targetSlot)
+        }
         activePage = page
         webContentRecoveryState = .ready
         revealTopControls()
@@ -649,10 +958,17 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
 
     func activate(customURL: CustomPinnedURL) {
         isCreatingNewPage = false
+        cancelPendingSPANavigation(outcome: .cancelled)
+        reusableForSPANavigation = false
         browserLogin.cancel()
         invalidateEditorSelection()
         if let outgoingPage = activePage, let webView {
-            releaseOutgoingPage(outgoingPage, from: webView, capturingState: true)
+            if shouldParkActiveSlot(for: outgoingPage) {
+                parkActiveSlot(outgoingPage)
+                prepareSlotForPoolMiss()
+            } else {
+                releaseOutgoingPage(outgoingPage, from: webView, capturingState: true)
+            }
         }
         activePage = nil
         activeCustomURL = customURL
@@ -671,6 +987,8 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     }
 
     func reloadCustomPinnedURL(_ url: CustomPinnedURL) {
+        cancelPendingSPANavigation(outcome: .cancelled)
+        reusableForSPANavigation = false
         browserLogin.cancel()
         invalidateEditorSelection()
         activePage = nil
@@ -858,17 +1176,14 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         pageID: String? = nil,
         isDurableRestoration: Bool = false
     ) {
+        cancelPendingSPANavigation(outcome: .cancelled)
+        reusableForSPANavigation = false
         invalidateEditorSelection()
-        webContentRecoveryState = .ready
-        deferredRendererRecoveryPageID = nil
         pageStateRestoration.recordLoad(
             url: url,
             pageID: pageID,
             isDurableRestoration: isDurableRestoration
         )
-        loadedPageID = pageID
-        loadedRequestURL = url
-        clearDetachedPageIfReturning(to: pageID)
         let isColdWake = webView == nil
         lifecycleController.setState(.loading)
         if isColdWake, panelIsVisible, let pageID {
@@ -877,12 +1192,27 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
             clearColdWakeSnapshot()
         }
         let webView = ensureWebView()
+        webContentRecoveryState = .ready
+        deferredRendererRecoveryPageID = nil
+        loadedPageID = pageID
+        loadedRequestURL = url
+        clearDetachedPageIfReturning(to: pageID)
+        if let activeSlot {
+            activeSlot.page = activePage
+            activeSlot.loadedPageID = pageID
+            activeSlot.loadedRequestURL = url
+            activeSlot.webContentRecoveryState = .ready
+            activeSlot.deferredRendererRecoveryPageID = nil
+            activeSlot.sessionState = .loading
+        }
         beginNavigationRequestMeasurement()
         loadRequest(webView, URLRequest(url: url))
     }
 
     func createNewPage() {
         guard !isCreatingNewPage else { return }
+        cancelPendingSPANavigation(outcome: .cancelled)
+        reusableForSPANavigation = false
         activeCustomURL = nil
         isCreatingNewPage = true
         revealTopControls()
@@ -931,6 +1261,8 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
             return
         }
 
+        cancelPendingSPANavigation(outcome: .cancelled)
+        reusableForSPANavigation = false
         browserLogin.cancel()
         invalidateEditorSelection()
         webContentRecoveryState = .ready
@@ -941,6 +1273,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         }
         if let webView {
             lifecycleController.setState(.loading)
+            activeSlot?.sessionState = .loading
             beginNavigationRequestMeasurement()
             webView.reload()
         } else {
@@ -1055,6 +1388,97 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         pendingUsefulContentMessage = nil
     }
 
+    func handleSPANavigation(
+        _ message: NotionSPANavigationMessage,
+        from webView: WKWebView?,
+        generation: UInt
+    ) {
+        guard let webView,
+              isCurrent(webView, generation: generation),
+              let pending = pendingSPANavigation,
+              pending.webView === webView,
+              pending.requestID == message.requestID,
+              pending.targetPage.pageID == message.targetPageID
+        else {
+            return
+        }
+
+        switch message.state {
+        case .ready:
+            completePendingSPANavigation(pending, webView: webView)
+        case .fallback:
+            fallbackFromPendingSPANavigation(requestID: pending.requestID)
+        }
+    }
+
+    private func completePendingSPANavigation(
+        _ pending: PendingSPANavigation,
+        webView: WKWebView
+    ) {
+        pendingSPANavigation?.timeout = nil
+        pendingSPANavigation = nil
+        detachedPageID = nil
+        pageStateRestoration.navigationDidFinish()
+        clearColdWakeSnapshot()
+        activeSlot?.sessionState = .active
+        activeSlot?.page = pending.targetPage
+        publishNavigationState(.active)
+        if let token = spaSwitchToken {
+            performanceSignposter?.end(token, outcome: .success)
+            spaSwitchToken = nil
+        }
+        if let token = restorationToken {
+            performanceSignposter?.end(token, outcome: .success)
+            restorationToken = nil
+        }
+        finishShortcutPresentationMeasurement(outcome: .success)
+        if !panelIsVisible {
+            suspendWebViewIfNeeded()
+        }
+        adoptResolvedPage(
+            at: webView.url,
+            from: webView,
+            generation: pending.generation,
+            documentTitle: webView.title
+        )
+        let scrollRestoration =
+            pageStateRestoration.takePendingScrollRestoration(for: pending.targetPage.pageID)
+            ?? pageStateRestoration.durableRestoration(for: pending.targetPage.pageID)
+        if let scrollRestoration {
+            scrollRestorer(webView, scrollRestoration)
+        }
+    }
+
+    private func fallbackFromPendingSPANavigation(requestID: UUID) {
+        guard let pending = pendingSPANavigation,
+              pending.requestID == requestID
+        else {
+            return
+        }
+        pendingSPANavigation?.timeout = nil
+        pendingSPANavigation = nil
+        if let token = spaSwitchToken {
+            performanceSignposter?.end(token, outcome: .failure)
+            spaSwitchToken = nil
+        }
+        guard activeSlot?.webView === pending.webView,
+              activePage?.pageID == pending.targetPage.pageID
+        else {
+            return
+        }
+        executeRestorationPlan(pending.fallbackPlan, for: pending.targetPage)
+    }
+
+    private func cancelPendingSPANavigation(outcome: PerformanceOutcome) {
+        guard let pending = pendingSPANavigation else { return }
+        pending.timeout?.cancel()
+        pendingSPANavigation = nil
+        if let token = spaSwitchToken {
+            performanceSignposter?.end(token, outcome: outcome)
+            spaSwitchToken = nil
+        }
+    }
+
     func evictInteractionSnapshots(retaining pageIDs: Set<String>) {
         pageStateRestoration.evictInteractionStates(retaining: pageIDs)
         var retainedSnapshotIDs = pageIDs
@@ -1074,7 +1498,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         handleEditorActivity(
             activity,
             from: webView,
-            generation: scriptMessageCoordinator.generation
+            generation: currentBridgeGeneration
         )
     }
 
@@ -1099,12 +1523,18 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         #endif
         switch level {
         case .warning:
+            // Evict non-active hot pool slots first so memory pressure is
+            // relieved before touching the active page.
+            if evictAllInactiveSlots() > 0 {
+                return
+            }
             // A hidden panel gives its renderer back unless someone is still typing in it.
             // Check typing first: suspending clears the typing flag.
             guard !panelIsVisible, webView != nil, !isTypingInPage else { return }
             suspendWebViewIfNeeded()
             lifecycleController.requestEvictionIfEligible()
         case .critical:
+            _ = evictAllInactiveSlots()
             if !panelIsVisible, webView != nil {
                 suspendWebViewIfNeeded()
             }
@@ -1119,7 +1549,13 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     }
 
     private func tearDownEvictedWebView() {
-        guard let webView else { return }
+        let evictedInactiveCount = evictAllInactiveSlots()
+        guard let webView else {
+            if evictedInactiveCount > 0 {
+                lifecycleController.didEvictWebView()
+            }
+            return
+        }
         let evictionToken = performanceSignposter?.begin(.webViewEviction)
 
         if let activePage {
@@ -1137,44 +1573,185 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         )
     }
 
-    @discardableResult
-    private func retire(_ webView: WKWebView) -> Bool {
-        guard isCurrent(webView) else {
+    private func isHotPoolEligible(pageID: String) -> Bool {
+        hotWebViewPoolCapacity > 1
+            && hotPoolEligiblePageIDs.contains(workingSetPolicy.canonicalID(pageID))
+    }
+
+    private func hotPoolSlot(for pageID: String) -> WebViewSlot? {
+        let canonical = workingSetPolicy.canonicalID(pageID)
+        return pooledSlots.first { slot in
+            guard let slotPageID = slot.loadedPageID else { return false }
+            return workingSetPolicy.canonicalID(slotPageID) == canonical
+                && slot.webContentRecoveryState == .ready
+                && slot.deferredRendererRecoveryPageID == nil
+        }
+    }
+
+    private func shouldParkActiveSlot(for outgoingPage: NotionPageReference) -> Bool {
+        guard let activeSlot,
+              activeSlot.webView === webView,
+              loadedPageID == outgoingPage.pageID,
+              webContentRecoveryState == .ready,
+              isHotPoolEligible(pageID: outgoingPage.pageID)
+        else {
             return false
         }
+        let effectiveState = state == .suspended ? activeSlot.sessionState : state
+        return effectiveState == .active
+    }
 
+    private func parkActiveSlot(_ outgoingPage: NotionPageReference) {
+        guard let activeSlot else { return }
+        let effectiveState = state == .suspended ? activeSlot.sessionState : state
+        // Preserve durable URL/scroll restoration without overwriting interactionState
+        // or detaching the live WebView from its document.
+        endEditing(activeSlot.webView)
+        pauseMedia(activeSlot.webView)
+        if loadedPageID == outgoingPage.pageID,
+           let restoration = pageStateRestoration.capture(
+               page: outgoingPage,
+               currentURL: activeSlot.webView.url,
+               interactionState: nil
+           )
+        {
+            onRestorationCaptured?(restoration)
+        }
         finishNavigationRequestMeasurement(outcome: .cancelled)
         finishUsefulContentMeasurements(outcome: .cancelled)
         cancelRestorationMeasurement()
-
-        browserLogin.cancel()
         popupCoordinator.close()
-        clearColdWakeSnapshot()
-        lifecycleController.cancelIdleEviction()
-        self.webView = nil
+        activeSlot.lastAccessedOrder = nextPoolAccessOrder()
+        saveActiveSlotState(page: outgoingPage, sessionState: effectiveState)
+        self.activeSlot = nil
+        webView = nil
         loadedPageID = nil
         loadedRequestURL = nil
-        deferredRendererRecoveryPageID = nil
         detachedPageID = nil
-        if let urlObservation {
-            invalidateURLObservation(urlObservation)
-            self.urlObservation = nil
+        deferredRendererRecoveryPageID = nil
+        reusableForSPANavigation = false
+    }
+
+    private func prepareSlotForPoolMiss() {
+        guard pooledSlots.count >= hotWebViewPoolCapacity,
+              let lruSlot = inactiveSlotsInLRUOrder().first
+        else {
+            return
         }
-        titleObservation?.invalidate()
-        titleObservation = nil
-        scriptMessageCoordinator.remove(from: webView.configuration.userContentController)
+        activateSlot(lruSlot)
+        if let lruPage = lruSlot.page {
+            releaseOutgoingPage(lruPage, from: lruSlot.webView, capturingState: true)
+        } else {
+            retireSlot(lruSlot)
+        }
+    }
+
+    private func inactiveSlotsInLRUOrder() -> [WebViewSlot] {
+        pooledSlots
+            .filter { $0 !== activeSlot }
+            .sorted { $0.lastAccessedOrder < $1.lastAccessedOrder }
+    }
+
+    @discardableResult
+    private func evictLeastRecentlyUsedInactiveSlot() -> Bool {
+        let inactiveSlots = inactiveSlotsInLRUOrder()
+        guard !inactiveSlots.isEmpty else { return false }
+        let preferredPageID = workingSetPolicy.nextEvictableHotWebViewID(
+            from: inactiveSlots.compactMap(\.loadedPageID),
+            activePageID: activePage?.pageID
+        )
+        let targetSlot = preferredPageID.flatMap { pageID in
+            inactiveSlots.first { slot in
+                slot.loadedPageID.map(workingSetPolicy.canonicalID) == workingSetPolicy.canonicalID(pageID)
+            }
+        } ?? inactiveSlots[0]
+        evictInactiveSlot(targetSlot)
+        return true
+    }
+
+    @discardableResult
+    private func evictAllInactiveSlots() -> Int {
+        let inactiveSlots = inactiveSlotsInLRUOrder()
+        for slot in inactiveSlots {
+            evictInactiveSlot(slot)
+        }
+        return inactiveSlots.count
+    }
+
+    private func evictInactiveSlot(_ slot: WebViewSlot) {
+        let evictionToken = performanceSignposter?.begin(.webViewEviction)
+        if let page = slot.page,
+           slot.webContentRecoveryState == .ready,
+           slot.loadedPageID == page.pageID
+        {
+            endEditing(slot.webView)
+            if let restoration = pageStateRestoration.capture(
+                page: page,
+                currentURL: slot.webView.url,
+                interactionState: interactionStateReader(slot.webView)
+            ) {
+                onRestorationCaptured?(restoration)
+            }
+        }
+        retireSlot(slot)
+        performanceSignposter?.end(
+            evictionToken,
+            outcome: .success,
+            metadata: PerformanceMetadata(
+                cacheEntryCount: pageStateRestoration.interactionStateCount
+            )
+        )
+    }
+
+    private func retireSlot(_ slot: WebViewSlot) {
+        let webView = slot.webView
+        let wasActive = activeSlot === slot
+        if wasActive {
+            cancelPendingSPANavigation(outcome: .cancelled)
+            reusableForSPANavigation = false
+            finishNavigationRequestMeasurement(outcome: .cancelled)
+            finishUsefulContentMeasurements(outcome: .cancelled)
+            cancelRestorationMeasurement()
+            browserLogin.cancel()
+            popupCoordinator.close()
+            clearColdWakeSnapshot()
+            lifecycleController.cancelIdleEviction()
+            activeSlot = nil
+            self.webView = nil
+            loadedPageID = nil
+            loadedRequestURL = nil
+            deferredRendererRecoveryPageID = nil
+            detachedPageID = nil
+        }
+        if let urlObservation = slot.urlObservation {
+            invalidateURLObservation(urlObservation)
+            slot.urlObservation = nil
+        }
+        slot.titleObservation?.invalidate()
+        slot.titleObservation = nil
+        slot.scriptMessageCoordinator.remove(from: webView.configuration.userContentController)
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
         stopLoading(webView)
         webView.removeFromSuperview()
+        pooledSlots.removeAll { $0 === slot }
+        syncPublishedPooledWebViews()
+    }
+
+    @discardableResult
+    private func retire(_ webView: WKWebView) -> Bool {
+        guard let slot = activeSlot, slot.webView === webView else {
+            return false
+        }
+        retireSlot(slot)
         return true
     }
 
     private func isCurrent(_ webView: WKWebView, generation: UInt? = nil) -> Bool {
-        guard self.webView === webView else {
+        guard let activeSlot, activeSlot.webView === webView else {
             return false
         }
-        return generation == nil || generation == scriptMessageCoordinator.generation
+        return generation == nil || generation == activeSlot.scriptMessageCoordinator.generation
     }
 
     private func captureSelectionAndSuspendIfNeeded() {
@@ -1343,9 +1920,85 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
 
     private func restoreOrLoad(page: NotionPageReference) {
         invalidateEditorSelection()
+        cancelPendingSPANavigation(outcome: .cancelled)
         cancelRestorationMeasurement()
         restorationToken = performanceSignposter?.begin(.notionSessionRestoration)
-        switch pageStateRestoration.restorationPlan(for: page) {
+        let plan = pageStateRestoration.restorationPlan(for: page)
+        if attemptSPANavigationIfEligible(for: page, fallbackPlan: plan) {
+            return
+        }
+        reusableForSPANavigation = false
+        executeRestorationPlan(plan, for: page)
+    }
+
+    private func attemptSPANavigationIfEligible(
+        for page: NotionPageReference,
+        fallbackPlan: NotionPageStateRestorationCoordinator.RestorationPlan
+    ) -> Bool {
+        guard reusableForSPANavigation,
+              let slot = activeSlot
+        else {
+            return false
+        }
+        let targetURL: URL
+        switch fallbackPlan {
+        case let .load(url, _):
+            targetURL = url
+        case .interactionState:
+            targetURL = pageStateRestoration.durableRestoration(for: page.pageID)?.lastURL
+                ?? page.canonicalURL
+        }
+        guard NotionSPANavigationBridge.canRouteInPlace(from: slot.webView.url, to: targetURL) else {
+            return false
+        }
+
+        reusableForSPANavigation = false
+        let requestID = UUID()
+        let request = NotionSPANavigationRequest(
+            requestID: requestID,
+            targetPageID: page.pageID,
+            targetURL: targetURL,
+            targetRelativePath: NotionSPANavigationBridge.targetRelativePath(
+                for: targetURL,
+                pageID: page.pageID
+            ),
+            targetHyphenatedID: NotionSPANavigationBridge.hyphenatedPageID(page.pageID)
+        )
+        let generation = slot.scriptMessageCoordinator.generation
+        loadedPageID = page.pageID
+        loadedRequestURL = targetURL
+        slot.page = page
+        slot.loadedPageID = page.pageID
+        slot.loadedRequestURL = targetURL
+        clearDetachedPageIfReturning(to: page.pageID)
+        clearColdWakeSnapshot()
+        lifecycleController.setState(.loading)
+        slot.sessionState = .loading
+        spaSwitchToken = performanceSignposter?.begin(.spaPageSwitch)
+
+        let timeout = scheduleSPANavigationTimeout(spaNavigationTimeout) { [weak self] in
+            self?.fallbackFromPendingSPANavigation(requestID: requestID)
+        }
+        pendingSPANavigation = PendingSPANavigation(
+            requestID: requestID,
+            targetPage: page,
+            fallbackPlan: fallbackPlan,
+            webView: slot.webView,
+            generation: generation,
+            timeout: timeout
+        )
+        spaNavigator(slot.webView, request) { [weak self] dispatched in
+            guard let self, !dispatched else { return }
+            self.fallbackFromPendingSPANavigation(requestID: requestID)
+        }
+        return true
+    }
+
+    private func executeRestorationPlan(
+        _ plan: NotionPageStateRestorationCoordinator.RestorationPlan,
+        for page: NotionPageReference
+    ) {
+        switch plan {
         case let .interactionState(interactionState):
             let isColdWake = webView == nil
             let webView = ensureWebView()
@@ -1362,6 +2015,11 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
             loadedPageID = page.pageID
             clearDetachedPageIfReturning(to: page.pageID)
             lifecycleController.setState(.loading)
+            if let activeSlot {
+                activeSlot.page = page
+                activeSlot.loadedPageID = page.pageID
+                activeSlot.sessionState = .loading
+            }
         case let .load(restorationURL, isDurableRestoration):
             load(
                 restorationURL,
@@ -1449,9 +2107,14 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     ) {
         guard isCurrent(webView) else { return }
         guard webContentRecoveryState == .ready else {
+            reusableForSPANavigation = false
             _ = retire(webView)
             return
         }
+        let effectiveState = state == .suspended
+            ? (activeSlot?.sessionState ?? state)
+            : state
+        reusableForSPANavigation = capturingState && effectiveState == .active
         if capturingState {
             captureState(of: webView, for: page)
         }
@@ -1487,6 +2150,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     }
 
     private func publishNavigationState(_ navigationState: NotionWebSessionState) {
+        activeSlot?.sessionState = navigationState
         lifecycleController.publishNavigationState(navigationState)
     }
 
@@ -1561,6 +2225,7 @@ extension NotionWebSession: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation _: WKNavigation!) {
         guard isCurrent(webView) else { return }
         if case .failed = webContentRecoveryState { return }
+        cancelPendingSPANavigation(outcome: .cancelled)
         invalidateUsefulContentDocumentTracking()
         if navigationRequestToCommitToken == nil {
             beginNavigationRequestMeasurement(preservingUsefulContentContext: true)
@@ -1575,6 +2240,7 @@ extension NotionWebSession: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didCommit _: WKNavigation!) {
         guard isCurrent(webView) else { return }
+        cancelPendingSPANavigation(outcome: .cancelled)
         if let detachedPageID {
             let committedPageID = webView.url.flatMap {
                 try? NotionPageReference(validating: $0)
@@ -1624,7 +2290,7 @@ extension NotionWebSession: WKNavigationDelegate {
         adoptResolvedPage(
             at: webView.url,
             from: webView,
-            generation: scriptMessageCoordinator.generation,
+            generation: currentBridgeGeneration,
             documentTitle: webView.title
         )
         browserLoginRouteDidChange(to: webView.url)
@@ -1667,7 +2333,7 @@ extension NotionWebSession: WKNavigationDelegate {
         adoptResolvedPage(
             at: url,
             from: webView,
-            generation: scriptMessageCoordinator.generation
+            generation: currentBridgeGeneration
         )
     }
 
@@ -1675,7 +2341,7 @@ extension NotionWebSession: WKNavigationDelegate {
         adoptResolvedPage(
             at: url,
             from: webView,
-            generation: scriptMessageCoordinator.generation
+            generation: currentBridgeGeneration
         )
     }
 
@@ -1714,6 +2380,21 @@ extension NotionWebSession: WKNavigationDelegate {
         loadedPageID = resolvedPage.pageID
         loadedRequestURL = url
         isCreatingNewPage = false
+        if let activeSlot {
+            activeSlot.page = resolvedPage
+            activeSlot.loadedPageID = resolvedPage.pageID
+            activeSlot.loadedRequestURL = url
+        }
+        // If Notion navigated in-place onto a page that already had a parked
+        // slot, retire the stale duplicate so each page owns at most one slot.
+        let duplicateSlots = pooledSlots.filter { slot in
+            slot !== activeSlot
+                && slot.loadedPageID.map(workingSetPolicy.canonicalID)
+                    == workingSetPolicy.canonicalID(resolvedPage.pageID)
+        }
+        for duplicate in duplicateSlots {
+            retireSlot(duplicate)
+        }
         pageStateRestoration.recordResolvedPage(resolvedPage, at: url)
         if changesPage, case .attempting = webContentRecoveryState {
             // A trusted Notion redirect can resolve the recovery navigation to a
@@ -1733,6 +2414,7 @@ extension NotionWebSession: WKNavigationDelegate {
         withError error: Error
     ) {
         guard isCurrent(webView) else { return }
+        cancelPendingSPANavigation(outcome: .failure)
         guard !isCancellation(error) else {
             isCreatingNewPage = false
             finishNavigationRequestMeasurement(outcome: .cancelled)
@@ -1765,6 +2447,7 @@ extension NotionWebSession: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFail _: WKNavigation!, withError error: Error) {
         guard isCurrent(webView) else { return }
+        cancelPendingSPANavigation(outcome: .failure)
         guard !isCancellation(error) else {
             isCreatingNewPage = false
             finishNavigationRequestMeasurement(outcome: .cancelled)
@@ -1824,10 +2507,25 @@ extension NotionWebSession: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if let inactiveSlot = pooledSlots.first(where: { $0.webView === webView && $0 !== activeSlot }) {
+            #if PERCH_DEVELOPER
+            DeveloperDiagnosticsLog.shared.recordRendererTermination()
+            #endif
+            if let page = inactiveSlot.page {
+                pageStateRestoration.rendererDidTerminate(
+                    page: page,
+                    loadedPageID: inactiveSlot.loadedPageID
+                )
+            }
+            retireSlot(inactiveSlot)
+            return
+        }
         guard isCurrent(webView) else { return }
         #if PERCH_DEVELOPER
         DeveloperDiagnosticsLog.shared.recordRendererTermination()
         #endif
+        cancelPendingSPANavigation(outcome: .failure)
+        reusableForSPANavigation = false
         browserLogin.cancel()
         popupCoordinator.close()
         finishNavigationRequestMeasurement(outcome: .failure)
