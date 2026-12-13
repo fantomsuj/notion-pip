@@ -27,6 +27,7 @@ esac
 # window state.
 ISOLATED_SUITES=(
   ExternalDropActivatingWebViewTests
+  NotionContentBlockingRulesTests
   NotionEditorSelectionTests
   NotionWebSessionTests
   PiPChromeViewTests

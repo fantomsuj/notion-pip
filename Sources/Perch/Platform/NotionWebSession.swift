@@ -1508,8 +1508,14 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
 
     private static func makeWebView() -> WKWebView {
         let configuration = WKWebViewConfiguration()
+        // Share the single default persistent data store so Notion's offline
+        // IndexedDB/ServiceWorker cache and session cookies are never duplicated
+        // across separate non-default stores.
         configuration.websiteDataStore = WKWebsiteDataStore.default()
         configuration.preferences.inactiveSchedulingPolicy = .suspend
+        NotionContentBlockerController.shared.attach(
+            to: configuration.userContentController
+        )
         let webView = ExternalDropActivatingWebView(frame: .zero, configuration: configuration)
         #if PERCH_DEVELOPER
         // Developer builds can be inspected from Safari's Develop menu.
