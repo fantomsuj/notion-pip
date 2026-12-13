@@ -932,6 +932,9 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
         stashHandle.configurePullRevealTravel(
             PanelPullRevealPolicy.revealTravel(forPanelWidth: pullRevealPanelWidth)
         )
+        stashHandle.setPrewarmHandler { [weak self] in
+            self?.pageLoader.prewarmIfEvicted()
+        }
         stashHandle.present(
             placement: placement,
             entrance: entrance,
@@ -958,6 +961,7 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
     private func updatePullReveal(inwardDistance: CGFloat) {
         guard let placement = activeStashPlacement else { return }
         if pullRevealState == nil {
+            pageLoader.prewarmIfEvicted()
             let pageLifecycleWasHidden = !isStashDismissalActive
             cancelPendingStashDismissal()
             restoreCommittedPanelFrame()

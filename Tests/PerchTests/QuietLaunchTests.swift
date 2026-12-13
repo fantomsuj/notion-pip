@@ -149,6 +149,49 @@ final class RuntimeQuietLaunchTests: XCTestCase {
         XCTAssertTrue(panel.stashedRestorePages.isEmpty)
         XCTAssertEqual(runtime.pipPresentationState, .stashed)
     }
+
+    func testStashedLaunchNotifiesPrewarmHookWhileVisibleLaunchDoesNot() async throws {
+        let stashedPanel = RuntimePanelCoordinator()
+        let stashedRepo = RuntimePinnedPageRepository()
+        let stashedStore = try PanelStashStateStore(defaults: makeIsolatedDefaults())
+        stashedStore.save(true)
+        let stashedRuntime = makeRuntime(
+            panel: stashedPanel,
+            pageRepository: stashedRepo,
+            panelStashStateStore: stashedStore
+        )
+        var stashedPrewarmNotifications = 0
+        stashedRuntime.onStashedLaunchRestored = {
+            stashedPrewarmNotifications += 1
+        }
+        let storedPage = try makeStoredPage(id: firstPageID, title: "Roadmap")
+
+        stashedRuntime.start()
+        try await stashedRepo.waitUntilRestoreRequested()
+        await stashedRepo.finishRestore(with: storedPage)
+        await waitUntilRuntimeCondition { stashedRuntime.activePage?.pageID == firstPageID }
+        XCTAssertEqual(stashedPrewarmNotifications, 1)
+
+        let visiblePanel = RuntimePanelCoordinator()
+        let visibleRepo = RuntimePinnedPageRepository()
+        let visibleStore = try PanelStashStateStore(defaults: makeIsolatedDefaults())
+        visibleStore.save(false)
+        let visibleRuntime = makeRuntime(
+            panel: visiblePanel,
+            pageRepository: visibleRepo,
+            panelStashStateStore: visibleStore
+        )
+        var visiblePrewarmNotifications = 0
+        visibleRuntime.onStashedLaunchRestored = {
+            visiblePrewarmNotifications += 1
+        }
+
+        visibleRuntime.start()
+        try await visibleRepo.waitUntilRestoreRequested()
+        await visibleRepo.finishRestore(with: storedPage)
+        await waitUntilRuntimeCondition { visibleRuntime.activePage?.pageID == firstPageID }
+        XCTAssertEqual(visiblePrewarmNotifications, 0)
+    }
 }
 
 @MainActor

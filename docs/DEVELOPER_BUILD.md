@@ -16,7 +16,7 @@ debug configuration only, on both the app and test targets:
 `swift build`, `swift test`, and `script/build_and_run.sh` build debug, so they
 are developer builds. `script/package_release.sh` and CI's release build use
 `--configuration release`, so the notarized DMG never contains the developer
-code, the Web Inspector flag, or the WebKit SPI call described below.
+HUD, diagnostic menu actions, key-delay probe, or the Web Inspector flag.
 `DeveloperBuild.isEnabled` reports which kind of build is running.
 
 ## What a developer build adds
@@ -45,8 +45,10 @@ developer build does no extra work beyond recording a few events in memory.
   wall time, so 100% is one full core. rusage reports CPU time in Mach ticks,
   which are converted with `mach_timebase_info`.
 - **Web content process** is the WebKit renderer that holds almost all of
-  Notion's memory. Its pid comes from WebKit's `_webProcessIdentifier` SPI. Only
-  developer builds call it, after checking WebKit still responds to it.
+  Notion's memory. Its pid comes from WebKit's `_webProcessIdentifier` SPI
+  (guarded with `responds(to:)` and falling back to `nil` if unavailable).
+  Release builds also use `ProcessResourceReader.read(pid:)` with this pid to
+  enforce the stashed WebView memory high-water mark before evicting.
 - **Timings** come from the existing `PerformanceSignposter` intervals. In
   developer builds each finished interval is also recorded with its duration.
 - **Counters and events** come from the memory-pressure handler, renderer

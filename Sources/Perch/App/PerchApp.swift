@@ -86,25 +86,59 @@ private final class AppComposition {
     private let updaterController: AppUpdaterController
     private let panelSizeController: PanelSizeController
     private let panelPositionController: PanelPositionController
+    private let webSession: NotionWebSession
+    private let allowsBackgroundLaunchPrewarm: @MainActor () -> Bool
     private let agentStreamingService: AgentStreamingService
     private let agentStreamNotificationDelegate: AgentStreamNotificationDelegate
     private let saveActivePageRestoration: @MainActor () async -> Void
     private var statusItemAppearanceCancellable: AnyCancellable?
+    private var didFinishLaunching = false
+    private var pendingStashedLaunchPrewarm = false
+    private var launchPrewarmTask: Task<Void, Never>?
     #if PERCH_DEVELOPER
     let developerTools: DeveloperToolsController
     #endif
 
     func applicationDidFinishLaunching() {
+        didFinishLaunching = true
         updaterController.start()
         agentStreamingService.startIfPreferred()
         startupRecoveryCoordinator.applicationDidFinishLaunching()
+        scheduleStashedLaunchPrewarmIfReady()
         #if PERCH_DEVELOPER
         developerTools.showHUDIfRequestedAtLaunch()
         #endif
     }
 
+    private func markStashedLaunchRestored() {
+        pendingStashedLaunchPrewarm = true
+        scheduleStashedLaunchPrewarmIfReady()
+    }
+
+    private func scheduleStashedLaunchPrewarmIfReady() {
+        guard didFinishLaunching,
+              pendingStashedLaunchPrewarm,
+              allowsBackgroundLaunchPrewarm()
+        else {
+            return
+        }
+        pendingStashedLaunchPrewarm = false
+        launchPrewarmTask?.cancel()
+        launchPrewarmTask = Task(priority: .utility) { @MainActor [weak self] in
+            // Let ColdLaunchToReady and initial launch presentation finish
+            // before warming the stashed WebView in the background.
+            await Task.yield()
+            guard !Task.isCancelled, let self else { return }
+            self.webSession.prewarmIfEvicted()
+        }
+    }
+
     func prepareForTermination() async {
+        pendingStashedLaunchPrewarm = false
+        launchPrewarmTask?.cancel()
+        launchPrewarmTask = nil
         await saveActivePageRestoration()
+        await webSession.captureActivePageSnapshotForTermination()
         await agentStreamingService.prepareForTermination()
     }
 
@@ -187,16 +221,17 @@ private final class AppComposition {
             agentStreamController: agentStreamController,
             stashHandle: stashHandle
         )
+        let allowsBackgroundLaunchPrewarm: @MainActor () -> Bool = {
+            startupPresentationGate.allowsCompetingPresentation
+                && !onboardingPreferenceStore.shouldPresent(
+                    version: OnboardingCoordinator.currentVersion
+                )
+        }
         let runtime = AppRuntime(
             panelCoordinator: panelCoordinator,
             pageRepository: pageRepository,
             initialServiceHealth: persistenceResult.initialServiceHealth,
-            automaticSettingsPresentationAllowed: {
-                startupPresentationGate.allowsCompetingPresentation
-                    && !onboardingPreferenceStore.shouldPresent(
-                    version: OnboardingCoordinator.currentVersion
-                )
-            }
+            automaticSettingsPresentationAllowed: allowsBackgroundLaunchPrewarm
         )
 
         actionRelay.reloadSavedPinAction = { [weak runtime] in
@@ -335,6 +370,8 @@ private final class AppComposition {
         self.updaterController = updaterController
         self.panelSizeController = panelSizeController
         self.panelPositionController = panelPositionController
+        self.webSession = webSession
+        self.allowsBackgroundLaunchPrewarm = allowsBackgroundLaunchPrewarm
         self.agentStreamingService = agentStreamingService
         self.agentStreamNotificationDelegate = agentStreamNotificationDelegate
         // Page switches save the outgoing page's scroll position; quitting has to save the
@@ -346,6 +383,9 @@ private final class AppComposition {
                 return
             }
             _ = try? await pageRepository.saveRestoration(restoration)
+        }
+        runtime.onStashedLaunchRestored = { [weak self] in
+            self?.markStashedLaunchRestored()
         }
     }
 

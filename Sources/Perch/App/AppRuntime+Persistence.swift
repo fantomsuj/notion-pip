@@ -81,6 +81,9 @@ extension AppRuntime {
                 stashed: stashed
             )
         }
+        if stashed, pipPresentationState == .stashed {
+            onStashedLaunchRestored?()
+        }
         showSettingsIfRestoreStillEmpty(expectedGeneration: expectedGeneration)
     }
 

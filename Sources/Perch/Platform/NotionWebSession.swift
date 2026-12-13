@@ -23,6 +23,11 @@ typealias NotionWebAttachmentScheduler = @MainActor (
     @escaping @MainActor () -> Void
 ) -> Void
 typealias NotionWebURLObservationInvalidator = @MainActor (NSKeyValueObservation) -> Void
+typealias NotionWebSnapshotCapturer = @MainActor (
+    WKWebView,
+    @escaping @MainActor (NSImage?) -> Void
+) -> Void
+typealias NotionWebFootprintReader = @MainActor (WKWebView) -> UInt64?
 
 @MainActor
 protocol NotionPageLoading: AnyObject {
@@ -36,6 +41,7 @@ protocol NotionPageLoading: AnyObject {
     func reselect(page: NotionPageReference)
     func panelDidShow()
     func panelDidHide()
+    func prewarmIfEvicted()
     func beginShortcutPresentationMeasurement(
         signposter: any PerformanceSignposting,
         token: PerformanceIntervalToken?,
@@ -58,6 +64,7 @@ extension NotionPageLoading {
     func reselect(page _: NotionPageReference) {}
     func panelDidShow() {}
     func panelDidHide() {}
+    func prewarmIfEvicted() {}
     func beginShortcutPresentationMeasurement(
         signposter _: any PerformanceSignposting,
         token _: PerformanceIntervalToken?,
@@ -91,6 +98,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     }
 
     @Published private(set) var webView: WKWebView?
+    @Published private(set) var coldWakeSnapshotImage: NSImage?
     var state: NotionWebSessionState {
         lifecycleController.state
     }
@@ -125,6 +133,14 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         NotionUsefulContentDocumentIdentifierReader
     private let scriptMessageCoordinator: NotionWebScriptMessageCoordinator
     private let performanceSignposter: (any PerformanceSignposting)?
+    private let snapshotStore: NotionPageSnapshotStore
+    private let snapshotCapturer: NotionWebSnapshotCapturer
+    private let webContentFootprintReader: NotionWebFootprintReader
+    private let scheduleColdWakeSnapshotFallback: NotionWebEvictionScheduler
+    private let coldWakeSnapshotFallbackDelay: TimeInterval
+    private var snapshotCaptureGeneration: UInt = 0
+    private var coldWakeSnapshotFallbackTimer: AnyCancellable?
+    private var coldWakeSnapshotGeneration: UInt = 0
     private var urlObservation: NSKeyValueObservation?
     private var titleObservation: NSKeyValueObservation?
     private var lifecycleObservation: AnyCancellable?
@@ -390,6 +406,18 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         performanceSignposter: (any PerformanceSignposting)? = AppPerformanceSignposter.shared,
         hiddenIdleEvictionDelay: TimeInterval = NotionWebSession.hiddenIdleEvictionDelay,
         scheduleHiddenIdleEviction: @escaping NotionWebEvictionScheduler =
+            NotionWebSession.scheduleOnMainActor(after:action:),
+        hiddenMemoryCheckInterval: TimeInterval = NotionWebSession.hiddenMemoryCheckInterval,
+        hiddenMemoryHighWaterBytes: UInt64 = NotionWebSession.hiddenMemoryHighWaterBytes,
+        scheduleHiddenMemoryCheck: @escaping NotionWebEvictionScheduler =
+            NotionWebSession.scheduleOnMainActor(after:action:),
+        webContentFootprintReader: @escaping NotionWebFootprintReader =
+            NotionWebSession.readWebContentFootprintBytes(for:),
+        snapshotStore: NotionPageSnapshotStore? = nil,
+        snapshotCapturer: @escaping NotionWebSnapshotCapturer =
+            NotionWebSession.captureSnapshot(of:completion:),
+        coldWakeSnapshotFallbackDelay: TimeInterval = NotionWebSession.coldWakeSnapshotFallbackDelay,
+        scheduleColdWakeSnapshotFallback: @escaping NotionWebEvictionScheduler =
             NotionWebSession.scheduleOnMainActor(after:action:)
     ) {
         self.webView = nil
@@ -406,9 +434,14 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         self.popupCoordinator = popupCoordinator
             ?? NotionWebPopupCoordinator(openURL: openURL)
         self.webViewFactory = webViewFactory
+        var footprintReaderBox: (@MainActor () -> UInt64?)?
         lifecycleController = NotionWebLifecycleController(
             idleDelay: hiddenIdleEvictionDelay,
-            scheduleEviction: scheduleHiddenIdleEviction
+            scheduleEviction: scheduleHiddenIdleEviction,
+            memoryCheckInterval: hiddenMemoryCheckInterval,
+            memoryHighWaterBytes: hiddenMemoryHighWaterBytes,
+            scheduleMemoryCheck: scheduleHiddenMemoryCheck,
+            readMemoryFootprintBytes: { footprintReaderBox?() }
         )
         self.pauseMedia = pauseMedia
         self.stopLoading = stopLoading
@@ -427,7 +460,16 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
             removeBridges: removeActivityBridge
         )
         self.performanceSignposter = performanceSignposter
+        self.snapshotStore = snapshotStore ?? NotionPageSnapshotStore()
+        self.snapshotCapturer = snapshotCapturer
+        self.webContentFootprintReader = webContentFootprintReader
+        self.coldWakeSnapshotFallbackDelay = coldWakeSnapshotFallbackDelay
+        self.scheduleColdWakeSnapshotFallback = scheduleColdWakeSnapshotFallback
         super.init()
+        footprintReaderBox = { [weak self] in
+            guard let self, let webView = self.webView else { return nil }
+            return self.webContentFootprintReader(webView)
+        }
         browserLogin.onStateChange = { [weak self] state in
             self?.browserLoginState = state
         }
@@ -503,8 +545,44 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         return webView
     }
 
-    /// How long a hidden panel keeps its web view before giving the memory back.
-    static let hiddenIdleEvictionDelay: TimeInterval = 10 * 60
+    /// Long-idle safety cap before a hidden panel gives its renderer back when
+    /// memory pressure and RSS thresholds have not already triggered eviction.
+    static let hiddenIdleEvictionDelay: TimeInterval = 4 * 60 * 60
+
+    /// How often a hidden panel checks its `WebContent` physical memory footprint.
+    static let hiddenMemoryCheckInterval: TimeInterval = 15 * 60
+
+    /// Physical footprint ceiling above which a stashed `WebContent` process is
+    /// evicted on the next periodic check.
+    static let hiddenMemoryHighWaterBytes: UInt64 = 900 * 1024 * 1024
+
+    /// Maximum time a cold-wake snapshot remains visible after `didFinish` on a
+    /// Notion page if the useful-content DOM probe has not reported yet.
+    static let coldWakeSnapshotFallbackDelay: TimeInterval = 3.0
+
+    static func readWebContentFootprintBytes(for webView: WKWebView) -> UInt64? {
+        guard let pid = WebContentProcessIdentifier.read(from: webView) else {
+            return nil
+        }
+        return ProcessResourceReader.read(pid: pid)?.footprintBytes
+    }
+
+    static func captureSnapshot(
+        of webView: WKWebView,
+        completion: @escaping @MainActor (NSImage?) -> Void
+    ) {
+        guard webView.bounds.width > 0, webView.bounds.height > 0 else {
+            completion(nil)
+            return
+        }
+        let configuration = WKSnapshotConfiguration()
+        configuration.afterScreenUpdates = false
+        webView.takeSnapshot(with: configuration) { image, _ in
+            MainActor.assumeIsolated {
+                completion(image)
+            }
+        }
+    }
 
     static func scheduleOnMainActor(
         after interval: TimeInterval,
@@ -547,8 +625,11 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         revealTopControls()
         pageStateRestoration.prepareActivation(of: page, restoration: restoration)
         guard panelIsVisible, state != .suspended else {
-            if !panelIsVisible, webView != nil {
-                suspendWebViewIfNeeded()
+            if !panelIsVisible {
+                snapshotStore.preload(pageID: page.pageID)
+                if webView != nil {
+                    suspendWebViewIfNeeded()
+                }
             }
             return
         }
@@ -578,8 +659,11 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         webContentRecoveryState = .ready
         revealTopControls()
         guard panelIsVisible, state != .suspended else {
-            if !panelIsVisible, webView != nil {
-                suspendWebViewIfNeeded()
+            if !panelIsVisible {
+                snapshotStore.preload(pageID: customURL.id)
+                if webView != nil {
+                    suspendWebViewIfNeeded()
+                }
             }
             return
         }
@@ -637,6 +721,13 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
             // the same interaction-state or durable restoration as a visible switch.
             restoreOrLoad(page: activePage)
         }
+        if state == .loading,
+           coldWakeSnapshotImage == nil,
+           let targetID = activeCustomURL?.id ?? activePage?.pageID,
+           loadedPageID == targetID
+        {
+            setColdWakeSnapshotImage(snapshotStore.image(for: targetID))
+        }
         if wasHidden,
            let retainedWebView,
            webView === retainedWebView,
@@ -676,8 +767,24 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         attachmentGeneration &+= 1
         popupCoordinator.close()
         finishShortcutPresentationMeasurement(outcome: .cancelled)
+        captureActivePageSnapshotIfReady()
+        clearColdWakeSnapshot()
         lifecycleController.panelDidHide()
         captureSelectionAndSuspendIfNeeded()
+    }
+
+    /// Pre-warms an evicted `WKWebView` while the panel is still stashed (for
+    /// example after launch or on stash-handle hover/pull intent) so the first
+    /// reveal does not pay cold-boot latency.
+    func prewarmIfEvicted() {
+        guard !panelIsVisible, webView == nil else { return }
+        if let activeCustomURL {
+            load(activeCustomURL.canonicalURL, pageID: activeCustomURL.id)
+            suspendWebViewIfNeeded()
+        } else if let activePage {
+            restoreOrLoad(page: activePage)
+            suspendWebViewIfNeeded()
+        }
     }
 
     /// Captures the active page's last URL and scroll position so a quit doesn't lose them.
@@ -698,6 +805,43 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
             currentURL: webView.url,
             interactionState: nil
         )
+    }
+
+    /// Captures the active page bitmap snapshot and flushes queued disk writes
+    /// before termination, bounded by `timeout` so a stalled renderer cannot
+    /// block app quit.
+    func captureActivePageSnapshotForTermination(
+        timeout: Duration = .milliseconds(400)
+    ) async {
+        guard let webView,
+              state == .active,
+              webContentRecoveryState == .ready,
+              let targetID = activeCustomURL?.id ?? activePage?.pageID,
+              loadedPageID == targetID
+        else {
+            await snapshotStore.flush()
+            return
+        }
+        snapshotCaptureGeneration &+= 1
+        let generation = snapshotCaptureGeneration
+        let capturedImage: NSImage? = await withCheckedContinuation { continuation in
+            let gate = SnapshotTerminationGate(continuation)
+            let timeoutTask = Task { @MainActor in
+                try? await Task.sleep(for: timeout)
+                gate.resume(with: nil)
+            }
+            snapshotCapturer(webView) { image in
+                timeoutTask.cancel()
+                gate.resume(with: image)
+            }
+        }
+        if let capturedImage,
+           snapshotCaptureGeneration == generation,
+           self.webView === webView
+        {
+            snapshotStore.store(capturedImage, for: targetID)
+        }
+        await snapshotStore.flush()
     }
 
     func beginShortcutPresentationMeasurement(
@@ -725,7 +869,13 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         loadedPageID = pageID
         loadedRequestURL = url
         clearDetachedPageIfReturning(to: pageID)
+        let isColdWake = webView == nil
         lifecycleController.setState(.loading)
+        if isColdWake, panelIsVisible, let pageID {
+            setColdWakeSnapshotImage(snapshotStore.image(for: pageID))
+        } else {
+            clearColdWakeSnapshot()
+        }
         let webView = ensureWebView()
         beginNavigationRequestMeasurement()
         loadRequest(webView, URLRequest(url: url))
@@ -886,9 +1036,11 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
                 return
             }
             completedUsefulContentDocumentID = message.documentID
+            clearColdWakeSnapshot()
             finishUsefulContentMeasurements(outcome: .success)
         case .timedOut:
             completedUsefulContentDocumentID = message.documentID
+            clearColdWakeSnapshot()
             finishUsefulContentMeasurements(outcome: .failure)
         }
     }
@@ -905,6 +1057,14 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
 
     func evictInteractionSnapshots(retaining pageIDs: Set<String>) {
         pageStateRestoration.evictInteractionStates(retaining: pageIDs)
+        var retainedSnapshotIDs = pageIDs
+        if let activePageID = activePage?.pageID {
+            retainedSnapshotIDs.insert(activePageID)
+        }
+        if let activeCustomURLID = activeCustomURL?.id {
+            retainedSnapshotIDs.insert(activeCustomURLID)
+        }
+        snapshotStore.prune(retaining: retainedSnapshotIDs)
     }
 
     func handleEditorActivity(
@@ -989,6 +1149,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
 
         browserLogin.cancel()
         popupCoordinator.close()
+        clearColdWakeSnapshot()
         lifecycleController.cancelIdleEviction()
         self.webView = nil
         loadedPageID = nil
@@ -1082,7 +1243,58 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         revealTopControls()
         endEditing(webView)
         pauseMedia(webView)
-        webView.removeFromSuperview()
+    }
+
+    private func setColdWakeSnapshotImage(_ image: NSImage?) {
+        coldWakeSnapshotGeneration &+= 1
+        coldWakeSnapshotFallbackTimer = nil
+        if coldWakeSnapshotImage !== image {
+            coldWakeSnapshotImage = image
+        }
+    }
+
+    private func clearColdWakeSnapshot() {
+        coldWakeSnapshotGeneration &+= 1
+        coldWakeSnapshotFallbackTimer = nil
+        if coldWakeSnapshotImage != nil {
+            coldWakeSnapshotImage = nil
+        }
+    }
+
+    private func scheduleColdWakeSnapshotFallbackIfNeeded() {
+        guard coldWakeSnapshotImage != nil else { return }
+        coldWakeSnapshotGeneration &+= 1
+        let generation = coldWakeSnapshotGeneration
+        coldWakeSnapshotFallbackTimer = scheduleColdWakeSnapshotFallback(
+            coldWakeSnapshotFallbackDelay
+        ) { [weak self] in
+            guard let self, self.coldWakeSnapshotGeneration == generation else { return }
+            self.clearColdWakeSnapshot()
+        }
+    }
+
+    private func captureActivePageSnapshotIfReady() {
+        guard let webView,
+              state == .active,
+              webContentRecoveryState == .ready,
+              let targetID = activeCustomURL?.id ?? activePage?.pageID,
+              loadedPageID == targetID
+        else {
+            return
+        }
+        snapshotCaptureGeneration &+= 1
+        let generation = snapshotCaptureGeneration
+        snapshotCapturer(webView) { [weak self, weak webView] image in
+            guard let self,
+                  let webView,
+                  let image,
+                  self.snapshotCaptureGeneration == generation,
+                  self.webView === webView
+            else {
+                return
+            }
+            self.snapshotStore.store(image, for: targetID)
+        }
     }
 
     private func restoreSelectionAfterAttachment(in webView: WKWebView, pageID: String?) {
@@ -1133,13 +1345,19 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         invalidateEditorSelection()
         cancelRestorationMeasurement()
         restorationToken = performanceSignposter?.begin(.notionSessionRestoration)
-        let webView = ensureWebView()
         switch pageStateRestoration.restorationPlan(for: page) {
         case let .interactionState(interactionState):
+            let isColdWake = webView == nil
+            let webView = ensureWebView()
             finishNavigationUsefulContentMeasurements(outcome: .cancelled)
             interactionStateRestoreToUsefulContentToken = performanceSignposter?.begin(
                 .interactionStateRestoreToUsefulContent
             )
+            if isColdWake, panelIsVisible {
+                setColdWakeSnapshotImage(snapshotStore.image(for: page.pageID))
+            } else {
+                clearColdWakeSnapshot()
+            }
             interactionStateWriter(webView, interactionState)
             loadedPageID = page.pageID
             clearDetachedPageIfReturning(to: page.pageID)
@@ -1390,6 +1608,11 @@ extension NotionWebSession: WKNavigationDelegate {
             pageStateRestoration.navigationDidFinish()
         }
         invalidateEditorSelection()
+        if activeCustomURL != nil || !finishedLoadedPage {
+            clearColdWakeSnapshot()
+        } else {
+            scheduleColdWakeSnapshotFallbackIfNeeded()
+        }
         publishNavigationState(.active)
         if restorationToken != nil {
             performanceSignposter?.end(restorationToken, outcome: .success)
@@ -1526,6 +1749,7 @@ extension NotionWebSession: WKNavigationDelegate {
         browserLogin.restorationFailed()
         revealTopControls()
         invalidateEditorSelection()
+        clearColdWakeSnapshot()
         publishNavigationState(navigationFailureState(for: error))
         recordDeveloperNavigationFailure(error)
         finishNavigationRequestMeasurement(outcome: .failure)
@@ -1557,6 +1781,7 @@ extension NotionWebSession: WKNavigationDelegate {
         browserLogin.restorationFailed()
         revealTopControls()
         invalidateEditorSelection()
+        clearColdWakeSnapshot()
         publishNavigationState(navigationFailureState(for: error))
         recordDeveloperNavigationFailure(error)
         finishNavigationRequestMeasurement(outcome: .failure)
@@ -1623,6 +1848,7 @@ extension NotionWebSession: WKNavigationDelegate {
         )
         // Notion pages and custom pinned URLs both get one automatic reload.
         guard let target = activeRecoveryTarget else {
+            clearColdWakeSnapshot()
             publishNavigationState(.failed("Notion couldn't reload after its web content stopped."))
             return
         }
@@ -1631,6 +1857,7 @@ extension NotionWebSession: WKNavigationDelegate {
         case .attempting(pageID: target.id), .failed(pageID: target.id):
             webContentRecoveryState = .failed(pageID: target.id)
             pageStateRestoration.discardPendingScrollRestoration()
+            clearColdWakeSnapshot()
             publishNavigationState(.failed(Self.rendererRecoveryFailureMessage(
                 isCustomURL: page == nil
             )))
@@ -1645,6 +1872,7 @@ extension NotionWebSession: WKNavigationDelegate {
             loadedPageID = nil
             loadedRequestURL = nil
             deferredRendererRecoveryPageID = target.id
+            clearColdWakeSnapshot()
             publishNavigationState(.unloaded)
             suspendWebViewIfNeeded()
             return
@@ -1659,6 +1887,11 @@ extension NotionWebSession: WKNavigationDelegate {
         deferredRendererRecoveryPageID = nil
         loadedPageID = target.id
         loadedRequestURL = target.url
+        if panelIsVisible {
+            setColdWakeSnapshotImage(snapshotStore.image(for: target.id))
+        } else {
+            clearColdWakeSnapshot()
+        }
         publishNavigationState(.loading)
         rendererRecoveryToUsefulContentToken = performanceSignposter?.begin(
             .rendererRecoveryToUsefulContent
@@ -1732,5 +1965,20 @@ extension NotionWebSession: WKUIDelegate {
             break
         }
         return nil
+    }
+}
+
+@MainActor
+private final class SnapshotTerminationGate {
+    private var continuation: CheckedContinuation<NSImage?, Never>?
+
+    init(_ continuation: CheckedContinuation<NSImage?, Never>) {
+        self.continuation = continuation
+    }
+
+    func resume(with image: NSImage?) {
+        guard let continuation else { return }
+        self.continuation = nil
+        continuation.resume(returning: image)
     }
 }

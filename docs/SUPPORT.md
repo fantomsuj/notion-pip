@@ -72,7 +72,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 1. In Perch Settings, turn off Launch at Login.
 2. Quit Perch from its menu-bar or application menu.
 3. Move `/Applications/Perch.app` to the Trash.
-4. To remove local page history, restoration state, preferences, and embedded website data, delete Perch's containers from the current user's `~/Library/Application Support`, `~/Library/Preferences`, and `~/Library/WebKit` folders. Search for `Perch` or `com.fantomsuj.Perch` and verify each exact target before deleting it.
+4. To remove local page history, restoration state, cached page snapshots, preferences, and embedded website data, delete Perch's containers from the current user's `~/Library/Application Support`, `~/Library/Caches`, `~/Library/Preferences`, and `~/Library/WebKit` folders. Search for `Perch` or `com.fantomsuj.Perch` and verify each exact target before deleting it.
 5. In System Settings → General → Login Items & Extensions, remove a stale Perch entry if macOS still shows one.
 
 Deleting local data signs the embedded browser out and removes Perch's device-local history and layout. It does not delete pages or account data stored by Notion.

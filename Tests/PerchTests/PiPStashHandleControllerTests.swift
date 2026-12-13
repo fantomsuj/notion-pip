@@ -525,6 +525,24 @@ final class PiPStashHandleControllerTests: XCTestCase {
         XCTAssertEqual(restoreCount, 0)
     }
 
+    func testHoverAndPullRevealInvokePrewarmHandler() throws {
+        let (controller, _, _, _) = try makeController(itemCount: 1)
+        var prewarmCount = 0
+        controller.setPrewarmHandler {
+            prewarmCount += 1
+        }
+        present(controller)
+
+        controller.handleHoverChanged(false)
+        XCTAssertEqual(prewarmCount, 0)
+
+        controller.handleHoverChanged(true)
+        XCTAssertEqual(prewarmCount, 1)
+
+        controller.updatePullReveal(inwardDistance: 12)
+        XCTAssertEqual(prewarmCount, 2)
+    }
+
     private func makeController(
         itemCount: Int,
         activateApplication: @escaping @MainActor () -> Void = {}

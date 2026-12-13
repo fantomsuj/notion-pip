@@ -208,6 +208,10 @@ struct PiPChromeView: View {
         session.shouldHostWebView
     }
 
+    static func showsColdWakeSnapshot(for session: NotionWebSession) -> Bool {
+        session.coldWakeSnapshotImage != nil
+    }
+
     init(
         webSession: NotionWebSession,
         commandModel: AppCommandModel = .noOp,
@@ -269,26 +273,46 @@ struct PiPChromeView: View {
                     }
             }
 
-            if Self.shouldHostNotionWebView(for: webSession),
-                let webView = webSession.webView
-            {
-                // `NotionWebView` never swaps its NSView, so a replacement web view
-                // needs a new identity or SwiftUI keeps showing the removed one.
-                NotionWebView(webView: webView)
-                    .id(ObjectIdentifier(webView))
-            } else {
-                let emptyPage = EmptyPageChromePresentation.missingPage
-                ContentUnavailableView {
-                    Label(emptyPage.title, systemImage: "doc.text.magnifyingglass")
-                } description: {
-                    Text(emptyPage.description)
-                } actions: {
-                    Button(emptyPage.actionTitle) {
-                        commandModel.perform(.settings)
+            ZStack {
+                if Self.shouldHostNotionWebView(for: webSession),
+                    let webView = webSession.webView
+                {
+                    // `NotionWebView` never swaps its NSView, so a replacement web view
+                    // needs a new identity or SwiftUI keeps showing the removed one.
+                    NotionWebView(webView: webView)
+                        .id(ObjectIdentifier(webView))
+                } else if !Self.showsColdWakeSnapshot(for: webSession) {
+                    let emptyPage = EmptyPageChromePresentation.missingPage
+                    ContentUnavailableView {
+                        Label(emptyPage.title, systemImage: "doc.text.magnifyingglass")
+                    } description: {
+                        Text(emptyPage.description)
+                    } actions: {
+                        Button(emptyPage.actionTitle) {
+                            commandModel.perform(.settings)
+                        }
+                        .accessibilityLabel(emptyPage.actionAccessibilityLabel)
                     }
-                    .accessibilityLabel(emptyPage.actionAccessibilityLabel)
+                }
+
+                if let snapshotImage = webSession.coldWakeSnapshotImage {
+                    Color.clear
+                        .overlay(alignment: .topLeading) {
+                            Image(nsImage: snapshotImage)
+                                .resizable()
+                                .interpolation(.high)
+                                .aspectRatio(contentMode: .fill)
+                        }
+                        .clipped()
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .transition(.opacity)
                 }
             }
+            .animation(
+                reduceMotion ? nil : .easeOut(duration: 0.16),
+                value: webSession.coldWakeSnapshotImage != nil
+            )
         }
         .background(DesignTokens.Colors.background)
         .disablesAnimationOnColorSchemeChange()
