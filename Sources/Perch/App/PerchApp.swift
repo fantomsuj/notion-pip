@@ -91,6 +91,7 @@ private final class AppComposition {
     private let allowsBackgroundLaunchPrewarm: @MainActor () -> Bool
     private let agentStreamingService: AgentStreamingService
     private let agentStreamNotificationDelegate: AgentStreamNotificationDelegate
+    private let analytics: AnalyticsService
     private let saveActivePageRestoration: @MainActor () async -> Void
     private var statusItemAppearanceCancellable: AnyCancellable?
     private var didFinishLaunching = false
@@ -107,6 +108,7 @@ private final class AppComposition {
         updaterController.start()
         agentStreamingService.startIfPreferred()
         startupRecoveryCoordinator.applicationDidFinishLaunching()
+        analytics.applicationDidFinishLaunching()
         scheduleStashedLaunchPrewarmIfReady()
         scheduleWebKitCacheMaintenance()
         #if PERCH_DEVELOPER
@@ -156,10 +158,12 @@ private final class AppComposition {
         await saveActivePageRestoration()
         await webSession.captureActivePageSnapshotForTermination()
         await agentStreamingService.prepareForTermination()
+        await analytics.prepareForTermination()
     }
 
     init() {
         let actionRelay = AppCommandActionRelay()
+        let analytics = AnalyticsService.live()
         let onboardingPreferenceStore = OnboardingPreferenceStore()
         let webSession = NotionWebSession()
         #if PERCH_DEVELOPER
@@ -293,6 +297,7 @@ private final class AppComposition {
                 panelSizeController: panelSizeController,
                 launchAtLoginService: LaunchAtLoginService(),
                 agentStreamingService: agentStreamingService,
+                analytics: analytics,
                 closeRequestHandler: closeHandler
             )
         }
@@ -390,6 +395,17 @@ private final class AppComposition {
         self.allowsBackgroundLaunchPrewarm = allowsBackgroundLaunchPrewarm
         self.agentStreamingService = agentStreamingService
         self.agentStreamNotificationDelegate = agentStreamNotificationDelegate
+        self.analytics = analytics
+        runtime.onPanelPresentationChange = { [weak analytics] state in
+            switch state {
+            case .visible: analytics?.recordPanelVisibility(true)
+            case .stashed: analytics?.recordPanelVisibility(false)
+            case .unavailable: break
+            }
+        }
+        webSession.onWebContentProcessTerminated = { [weak analytics] slot in
+            analytics?.record(.webRendererTerminated(slot))
+        }
         // Page switches save the outgoing page's scroll position; quitting has to save the
         // active page itself so the next launch opens at the same spot.
         saveActivePageRestoration = { [weak webSession] in

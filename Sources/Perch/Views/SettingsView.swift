@@ -13,6 +13,7 @@ struct SettingsView: View {
     @ObservedObject var panelSizeController: PanelSizeController
     @ObservedObject var launchAtLoginService: LaunchAtLoginService
     @ObservedObject var agentStreamingService: AgentStreamingService
+    @ObservedObject var analytics: AnalyticsService
 
     var body: some View {
         ScrollView {
@@ -49,7 +50,10 @@ struct SettingsView: View {
                         "Press and hold to peek (Experimental)",
                         isOn: Binding(
                             get: { runtime.holdToPeekEnabled },
-                            set: { runtime.setHoldToPeekEnabled($0) }
+                            set: { enabled in
+                                runtime.setHoldToPeekEnabled(enabled)
+                                analytics.recordSettingChanged(.holdToPeek, enabled: enabled)
+                            }
                         )
                     )
                     Text(
@@ -66,6 +70,7 @@ struct SettingsView: View {
                             get: { !runtime.stashHandleHidden },
                             set: { isVisible in
                                 runtime.setStashHandleHidden(!isVisible)
+                                analytics.recordSettingChanged(.stashHandle, enabled: isVisible)
                             }
                         )
                     )
@@ -83,6 +88,7 @@ struct SettingsView: View {
                             get: { runtime.savedMenuBarIconVisibility },
                             set: { isVisible in
                                 runtime.setMenuBarIconVisibility(isVisible)
+                                analytics.recordSettingChanged(.menuBarIcon, enabled: isVisible)
                             }
                         )
                     )
@@ -99,7 +105,10 @@ struct SettingsView: View {
                         "Allow local agents",
                         isOn: Binding(
                             get: { agentStreamingService.isEnabled },
-                            set: { agentStreamingService.setEnabled($0) }
+                            set: { enabled in
+                                agentStreamingService.setEnabled(enabled)
+                                analytics.recordSettingChanged(.localAgents, enabled: enabled)
+                            }
                         )
                     )
 
@@ -153,7 +162,10 @@ struct SettingsView: View {
                         "Launch Perch at login",
                         isOn: Binding(
                             get: { launchAtLoginService.isRegistered },
-                            set: { launchAtLoginService.setEnabled($0) }
+                            set: { enabled in
+                                launchAtLoginService.setEnabled(enabled)
+                                analytics.recordSettingChanged(.launchAtLogin, enabled: enabled)
+                            }
                         )
                     )
 
@@ -181,6 +193,23 @@ struct SettingsView: View {
                         Label(failureMessage, systemImage: "exclamationmark.circle")
                             .font(.caption)
                             .foregroundStyle(DesignTokens.Colors.error)
+                    }
+                }
+
+                if analytics.isAvailable {
+                    Section("Privacy") {
+                        Toggle(
+                            "Share anonymous usage data",
+                            isOn: Binding(
+                                get: { analytics.isEnabled },
+                                set: { analytics.setEnabled($0) }
+                            )
+                        )
+                        Text(
+                            "Helps improve Perch by counting things like launches, showing and hiding the panel, settings changes, and crashes, with a random ID that isn't tied to you. Perch never sends page titles, URLs, page content, or anything about your Notion account. Turning this off stops sending and deletes the ID."
+                        )
+                        .font(.caption)
+                        .foregroundStyle(DesignTokens.Colors.secondaryText)
                     }
                 }
 
@@ -232,6 +261,12 @@ struct SettingsView: View {
         .disablesAnimationOnColorSchemeChange()
         .onAppear {
             launchAtLoginService.refresh()
+        }
+        .onChange(of: runtime.customPinnedURLsEnabled) { _, enabled in
+            analytics.recordSettingChanged(.customPinnedURLs, enabled: enabled)
+        }
+        .onChange(of: runtime.globalShortcut) { _, _ in
+            analytics.record(.globalShortcutChanged)
         }
         .onReceive(
             NotificationCenter.default.publisher(

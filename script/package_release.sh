@@ -17,6 +17,7 @@ APP_ICON_SOURCE="$ROOT_DIR/Support/Perch.icns"
 DMG_BACKGROUND_SOURCE="$ROOT_DIR/Support/DMGBackground.svg"
 VERSION_CONFIG="$ROOT_DIR/Support/Version.env"
 SPARKLE_CONFIG="$ROOT_DIR/Support/Sparkle.env"
+ANALYTICS_CONFIG="$ROOT_DIR/Support/Analytics.env"
 SIGN_SPARKLE_SCRIPT="$ROOT_DIR/script/sign_sparkle.sh"
 
 SWIFT_TOOL="${SWIFT_TOOL:-swift}"
@@ -104,6 +105,12 @@ fi
 source "$VERSION_CONFIG"
 # shellcheck disable=SC1090
 source "$SPARKLE_CONFIG"
+POSTHOG_PROJECT_API_KEY=""
+POSTHOG_HOST=""
+if [[ -f "$ANALYTICS_CONFIG" ]]; then
+    # shellcheck disable=SC1090
+    source "$ANALYTICS_CONFIG"
+fi
 
 if [[ ! "${PERCH_VERSION:-}" =~ ^[0-9]+(\.[0-9]+){2}$ ]]; then
     echo "error: PERCH_VERSION must contain three numeric components" >&2
@@ -300,6 +307,10 @@ cat >"$INFO_PLIST" <<PLIST
     <string>Copyright © 2026 Sujay Kolpuru</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
+    <key>PerchAnalyticsAPIKey</key>
+    <string>$POSTHOG_PROJECT_API_KEY</string>
+    <key>PerchAnalyticsHost</key>
+    <string>$POSTHOG_HOST</string>
     <key>SUEnableAutomaticChecks</key>
     <true/>
     <key>SUFeedURL</key>

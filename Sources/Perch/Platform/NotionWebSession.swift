@@ -163,6 +163,9 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     private(set) var activePage: NotionPageReference?
     @Published private(set) var activeCustomURL: CustomPinnedURL?
     var onPageResolved: (@MainActor (NotionPageReference) -> Void)?
+    /// Called when a web view's renderer process ends (a crash, or macOS
+    /// reclaiming memory), with whether it was the page on screen.
+    var onWebContentProcessTerminated: (@MainActor (AnalyticsRendererSlot) -> Void)?
     private(set) var isCreatingNewPage = false
     static let newPageURL = URL(string: "https://www.notion.so/new")!
     private let openURL: @MainActor (URL) -> Void
@@ -2517,6 +2520,7 @@ extension NotionWebSession: WKNavigationDelegate {
             #if PERCH_DEVELOPER
             DeveloperDiagnosticsLog.shared.recordRendererTermination()
             #endif
+            onWebContentProcessTerminated?(.pooled)
             if let page = inactiveSlot.page {
                 pageStateRestoration.rendererDidTerminate(
                     page: page,
@@ -2530,6 +2534,7 @@ extension NotionWebSession: WKNavigationDelegate {
         #if PERCH_DEVELOPER
         DeveloperDiagnosticsLog.shared.recordRendererTermination()
         #endif
+        onWebContentProcessTerminated?(.active)
         cancelPendingSPANavigation(outcome: .failure)
         reusableForSPANavigation = false
         browserLogin.cancel()
