@@ -74,18 +74,40 @@ extension AppRuntime {
             }
         case .stash:
             guard pipPresentationState == .visible else { return }
-            _ = pinCoordinator.stashOrRestoreCurrentPage()
+            _ = performExplicitStashWithFocusRestoration {
+                pinCoordinator.stashOrRestoreCurrentPage()
+            }
         case .show:
             guard pipPresentationState == .stashed else { return }
-            _ = pinCoordinator.stashOrRestoreCurrentPage()
+            peekFocusRestorer.captureReturnTarget()
+            if !pinCoordinator.stashOrRestoreCurrentPage() {
+                peekFocusRestorer.clearReturnTarget()
+            }
         }
     }
 
     func handleMenuBarActivation() {
         cancelShortcutGesture(restashTransientPanel: false)
-        guard pinCoordinator.stashOrRestoreCurrentPage() else {
-            presentCurrentPageSetup()
-            return
+        switch pinCoordinator.presentationState {
+        case .stashed:
+            peekFocusRestorer.captureReturnTarget()
+            guard pinCoordinator.stashOrRestoreCurrentPage() else {
+                peekFocusRestorer.clearReturnTarget()
+                presentCurrentPageSetup()
+                return
+            }
+        case .visible:
+            guard performExplicitStashWithFocusRestoration({
+                pinCoordinator.stashOrRestoreCurrentPage()
+            }) else {
+                presentCurrentPageSetup()
+                return
+            }
+        case .unavailable:
+            guard pinCoordinator.stashOrRestoreCurrentPage() else {
+                presentCurrentPageSetup()
+                return
+            }
         }
     }
 
@@ -97,7 +119,7 @@ extension AppRuntime {
             pageURLInputState.showOpened(page: page)
             return true
         case .failure:
-            showValidationFailure("Use an HTTPS Notion page URL with a page ID.")
+            showValidationFailure("Use a Notion page URL (https:// or notion://) with a page ID.")
             return false
         }
     }
@@ -233,8 +255,10 @@ extension AppRuntime {
         statusItemPeekGeneration &+= 1
         let generation = statusItemPeekGeneration
         peekFocusRestorer.beginPeek()
+        peekFocusRestorer.captureReturnTarget()
         guard pinCoordinator.showCurrentPage() else {
             peekFocusRestorer.cancelPeek()
+            peekFocusRestorer.clearReturnTarget()
             return false
         }
         statusItemPeekState = .peeking(generation: generation)
@@ -257,9 +281,13 @@ extension AppRuntime {
               pinCoordinator.stashCurrentPageImmediately()
         else {
             peekFocusRestorer.cancelPeek()
+            if restashTransientPanel {
+                peekFocusRestorer.clearReturnTarget()
+            }
             return
         }
         peekFocusRestorer.finishPeek()
+        peekFocusRestorer.clearReturnTarget()
     }
 
     private func handleGlobalShortcut(_ event: GlobalShortcutEvent) {
@@ -291,7 +319,9 @@ extension AppRuntime {
                 handleImmediateShortcutPress()
             case .visible:
                 beginSuppressingRelease()
-                _ = pinCoordinator.stashOrRestoreCurrentPage()
+                _ = performExplicitStashWithFocusRestoration {
+                    pinCoordinator.stashOrRestoreCurrentPage()
+                }
             case .stashed:
                 beginTransientPeek()
             }
@@ -309,8 +339,10 @@ extension AppRuntime {
             usefulContentToken: performanceSignposter.begin(.shortcutPressToUsefulContent)
         )
         peekFocusRestorer.beginPeek()
+        peekFocusRestorer.captureReturnTarget()
         guard pinCoordinator.showCurrentPageFromShortcut(measurement: measurement) else {
             peekFocusRestorer.cancelPeek()
+            peekFocusRestorer.clearReturnTarget()
             shortcutGestureState = .idle
             return
         }
@@ -368,6 +400,7 @@ extension AppRuntime {
         } else {
             peekFocusRestorer.cancelPeek()
         }
+        peekFocusRestorer.clearReturnTarget()
     }
 
     func cancelShortcutGesture(restashTransientPanel: Bool) {
@@ -385,9 +418,13 @@ extension AppRuntime {
               pinCoordinator.stashCurrentPageImmediately()
         else {
             peekFocusRestorer.cancelPeek()
+            if restashTransientPanel {
+                peekFocusRestorer.clearReturnTarget()
+            }
             return
         }
         peekFocusRestorer.finishPeek()
+        peekFocusRestorer.clearReturnTarget()
     }
 
     private func beginSuppressingRelease() {
@@ -404,10 +441,40 @@ extension AppRuntime {
     }
 
     private func handleGlobalShortcutTap() {
-        guard pinCoordinator.performGlobalShortcutAction() else {
-            presentCurrentPageSetup()
-            return
+        switch pinCoordinator.presentationState {
+        case .stashed:
+            peekFocusRestorer.captureReturnTarget()
+            guard pinCoordinator.performGlobalShortcutAction() else {
+                peekFocusRestorer.clearReturnTarget()
+                presentCurrentPageSetup()
+                return
+            }
+        case .visible where !pinCoordinator.isExpanded:
+            guard performExplicitStashWithFocusRestoration({
+                pinCoordinator.performGlobalShortcutAction()
+            }) else {
+                presentCurrentPageSetup()
+                return
+            }
+        case .visible, .unavailable:
+            guard pinCoordinator.performGlobalShortcutAction() else {
+                presentCurrentPageSetup()
+                return
+            }
         }
+    }
+
+    @discardableResult
+    private func performExplicitStashWithFocusRestoration(
+        _ action: () -> Bool
+    ) -> Bool {
+        isRestoringReturnTargetOnStash = true
+        defer { isRestoringReturnTargetOnStash = false }
+        let didStash = action()
+        if didStash {
+            peekFocusRestorer.restoreReturnTarget()
+        }
+        return didStash
     }
 
     private func showValidationFailure(_ message: String) {

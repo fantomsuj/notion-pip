@@ -217,6 +217,7 @@ protocol PiPPanelCoordinating: AnyObject {
     var currentPage: NotionPageReference? { get }
     var currentCustomURL: CustomPinnedURL? { get }
     var presentationState: PiPPresentationState { get }
+    var isExpanded: Bool { get }
     func show(page: NotionPageReference)
     func show(page: NotionPageReference, restoration: DurablePageRestoration?)
     func show(customURL: CustomPinnedURL)
@@ -255,6 +256,7 @@ extension PiPPanelCoordinating {
     }
 
     var currentCustomURL: CustomPinnedURL? { nil }
+    var isExpanded: Bool { false }
 
     func show(customURL _: CustomPinnedURL) {}
 

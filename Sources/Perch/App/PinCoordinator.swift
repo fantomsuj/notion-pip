@@ -19,6 +19,10 @@ final class PinCoordinator {
         panelCoordinator.presentationState
     }
 
+    var isExpanded: Bool {
+        panelCoordinator.isExpanded
+    }
+
     var onExternalPresentationAction: (@MainActor () -> Void)? {
         get { panelCoordinator.onExternalPresentationAction }
         set { panelCoordinator.onExternalPresentationAction = newValue }

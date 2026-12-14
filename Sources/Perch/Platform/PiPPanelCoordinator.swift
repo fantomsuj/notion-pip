@@ -66,6 +66,10 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
         return panel.isVisible ? .visible : .stashed
     }
 
+    var isExpanded: Bool {
+        panel.isExpanded
+    }
+
     var hasPinnedPage: Bool {
         hasPinnedDestination
     }

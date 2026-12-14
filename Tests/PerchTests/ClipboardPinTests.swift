@@ -50,6 +50,28 @@ final class ClipboardPinTests: XCTestCase {
         XCTAssertEqual(panel.presentationState, .visible)
         XCTAssertEqual(focusRequests, 1)
     }
+
+    func testClipboardAcceptsNotionSchemeAndDatabasePeekLinks() {
+        let panel = FakePanelCoordinator()
+        let pasteboard = CountingPasteboard(
+            value: "notion://www.notion.so/acme/22222222222222222222222222222222?p=\(firstPageID)&pm=s"
+        )
+        var focusRequests = 0
+        let coordinator = PinCoordinator(
+            panelCoordinator: panel,
+            pasteboard: pasteboard,
+            requestPageURLFocus: { focusRequests += 1 }
+        )
+
+        let page = coordinator.pageFromClipboard()
+
+        XCTAssertEqual(page?.pageID, firstPageID)
+        XCTAssertEqual(
+            page?.canonicalURL.absoluteString,
+            "https://www.notion.com/acme/\(firstPageID)"
+        )
+        XCTAssertEqual(focusRequests, 0)
+    }
 }
 
 private final class CountingPasteboard: PasteboardReading {
