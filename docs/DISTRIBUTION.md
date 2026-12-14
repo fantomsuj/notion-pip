@@ -127,6 +127,29 @@ redirect target is rejected by installed copies. The redirect is a
 convenience that keeps the `SUFeedURL` stable across releases; it is not a
 trust boundary.
 
+## Analytics key
+
+Release builds read the PostHog project key from `Support/Analytics.env`. Both
+build scripts copy `POSTHOG_PROJECT_API_KEY` and `POSTHOG_HOST` into the app's
+`Info.plist` (`PerchAnalyticsAPIKey`, `PerchAnalyticsHost`), so the key that
+ships is the one committed there.
+
+- The key is PostHog's public project token (`phc_…`). It can only send events,
+  so it is safe to commit, like the Sparkle public key. Never commit a personal
+  API key (`phx_…`) or a project secret.
+- Project: Perch, PostHog US Cloud. Dashboard:
+  `https://us.posthog.com/project/817246`.
+- Leaving `POSTHOG_PROJECT_API_KEY` empty builds Perch with analytics off: the
+  app hides Settings → Privacy, creates no client, and makes no requests. Use
+  that for local experiments that must not reach production data.
+- Release and CI pipelines need no extra secret; they inherit the committed
+  value. If the key is ever rotated in PostHog, update `Support/Analytics.env`
+  and ship a new build before resetting the old token.
+
+The exact events and properties are listed in [PRIVACY.md](PRIVACY.md) and
+`Sources/Perch/Services/Analytics/AnalyticsEvent.swift`, which is the only
+place an event or property can be added.
+
 ## GitHub release automation
 
 Create a GitHub Actions environment named `release`, protect it with required
