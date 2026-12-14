@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Security
+
+- The sign-in popup's title now names the host it is showing (for example
+  "Sign in · accounts.google.com") instead of always saying "Sign in to Notion",
+  so a page opened from a custom pin can't pose as Notion's sign-in in a window
+  with no address bar.
+- Links in streamed agent Markdown render as plain text and can't be clicked,
+  so agent output can't open `file://` paths, other apps' URL schemes, or
+  look-alike sites.
+- The agent discovery file is created owner-only (`0600`) from the start
+  instead of being tightened after it is written.
+
+### Fixed
+
+- The app's copyright line now names the right author.
+
 ## 0.1.5 - 2026-12-01
 
 0.1.4 was never published as a release, so this is the first download and
