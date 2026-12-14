@@ -6,10 +6,15 @@ final class AppCommandActionRelay {
     var reloadSavedPinAction: () -> Void = {}
     var returnToNotionPageAction: () -> Void = {}
     var newNotionPageAction: () -> Void = {}
+    var openScratchpadAction: () -> Void = {}
     var gettingStartedAction: () -> Void = {}
 
     func openNewNotionPage() {
         newNotionPageAction()
+    }
+
+    func openScratchpad() {
+        openScratchpadAction()
     }
 
     func showSettings() {

@@ -127,4 +127,35 @@ final class NotionPageSnapshotStoreTests: XCTestCase {
         }
         XCTAssertTrue(loadedFromMemory)
     }
+
+    func testSnapshotPreservesCapturedAtInMemoryAndReadsDiskModificationDate() async throws {
+        let dir = makeTempDirectory()
+        let capturedAt = Date(timeIntervalSince1970: 1_700_000_123)
+        let writer = NotionPageSnapshotStore(directoryURL: dir)
+        writer.store(makeImage(color: .systemOrange), for: "timestamp-page", capturedAt: capturedAt)
+
+        let inMemory = try XCTUnwrap(writer.snapshot(for: "timestamp-page"))
+        XCTAssertEqual(inMemory.capturedAt, capturedAt)
+
+        await writer.flush()
+
+        let reader = NotionPageSnapshotStore(directoryURL: dir)
+        let fromDisk = try XCTUnwrap(reader.snapshot(for: "timestamp-page"))
+        XCTAssertNotNil(fromDisk.capturedAt)
+        XCTAssertGreaterThan(fromDisk.image.size.width, 0)
+
+        let preloader = NotionPageSnapshotStore(directoryURL: dir)
+        preloader.preload(pageID: "timestamp-page")
+        let fileURL = try XCTUnwrap(preloader.fileURL(for: "timestamp-page"))
+        var preloadedDate: Date?
+        for _ in 0..<100 {
+            try? await Task.sleep(for: .milliseconds(10))
+            if let snap = preloader.snapshot(for: "timestamp-page"), snap.capturedAt != nil {
+                try? FileManager.default.removeItem(at: fileURL)
+                preloadedDate = preloader.snapshot(for: "timestamp-page")?.capturedAt
+                break
+            }
+        }
+        XCTAssertNotNil(preloadedDate)
+    }
 }

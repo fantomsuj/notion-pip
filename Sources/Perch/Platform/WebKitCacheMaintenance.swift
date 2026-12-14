@@ -40,6 +40,7 @@ struct WebKitCacheMaintenancePolicy: Equatable, Sendable {
 }
 
 enum WebKitCacheMaintenanceOutcome: Equatable, Sendable {
+    case skippedOffline
     case skippedThrottle
     case belowThreshold(bytes: UInt64)
     case prunedDiskCache(previousBytes: UInt64)
@@ -63,6 +64,7 @@ final class WebKitCacheMaintenance {
     private let policy: WebKitCacheMaintenancePolicy
     private let userDefaults: UserDefaults
     private let now: @MainActor () -> Date
+    private let isOnline: @MainActor () -> Bool
     private let measureDiskCacheBytes: DiskCacheSizeMeasurer
     private let clearDiskCache: DiskCacheClearer
 
@@ -70,6 +72,7 @@ final class WebKitCacheMaintenance {
         policy: WebKitCacheMaintenancePolicy = WebKitCacheMaintenancePolicy(),
         userDefaults: UserDefaults = .standard,
         now: @escaping @MainActor () -> Date = { Date() },
+        isOnline: @escaping @MainActor () -> Bool = { true },
         measureDiskCacheBytes: @escaping DiskCacheSizeMeasurer = {
             await WebKitCacheMaintenance.measureDefaultNetworkCacheBytes()
         },
@@ -83,12 +86,18 @@ final class WebKitCacheMaintenance {
         self.policy = policy
         self.userDefaults = userDefaults
         self.now = now
+        self.isOnline = isOnline
         self.measureDiskCacheBytes = measureDiskCacheBytes
         self.clearDiskCache = clearDiskCache
     }
 
     @discardableResult
     func runIfNeeded() async -> WebKitCacheMaintenanceOutcome {
+        guard isOnline() else {
+            Self.logger.debug("Skipping WebKit NetworkCache maintenance while offline")
+            return .skippedOffline
+        }
+
         let currentDate = now()
         if let lastCheck = userDefaults.object(forKey: Self.lastCheckDefaultsKey) as? Date,
            currentDate.timeIntervalSince(lastCheck) < policy.minimumMaintenanceInterval

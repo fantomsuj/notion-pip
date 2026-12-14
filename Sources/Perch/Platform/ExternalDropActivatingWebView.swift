@@ -67,6 +67,17 @@ final class ExternalTextDropActivation {
 final class ExternalDropActivatingWebView: WKWebView {
     private let externalDropActivation = ExternalTextDropActivation()
 
+    /// Optional hook to intercept `reload:` (e.g. `Cmd+R`) before WebKit tears
+    /// down a live document while offline. Return `true` if handled.
+    var onReloadRequested: (@MainActor () -> Bool)?
+
+    @objc override func reload(_ sender: Any?) {
+        if onReloadRequested?() == true {
+            return
+        }
+        super.reload(sender)
+    }
+
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         prepareForExternalTextDrop(sender)
         return super.draggingEntered(sender)

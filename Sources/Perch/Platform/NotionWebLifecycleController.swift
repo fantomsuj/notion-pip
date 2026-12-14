@@ -30,6 +30,7 @@ final class NotionWebLifecycleController: ObservableObject {
 
     private var stateBeforeSuspension: NotionWebSessionState = .unloaded
     private var evictionIsProtected = false
+    private(set) var isOffline = false
 
     private let idleDelay: TimeInterval
     private let scheduleEviction: NotionWebEvictionScheduler
@@ -129,7 +130,7 @@ final class NotionWebLifecycleController: ObservableObject {
         idleTimer = scheduleEviction(idleDelay) { [weak self] in
             guard let self, self.idleGeneration == generation else { return }
             self.idleTimer = nil
-            if self.evictionIsProtected {
+            if self.evictionIsProtected || self.isOffline {
                 self.scheduleIdleEviction()
             } else {
                 self.requestEvictionIfEligible()
@@ -145,6 +146,7 @@ final class NotionWebLifecycleController: ObservableObject {
             self.memoryCheckTimer = nil
             guard !self.isVisible, self.state == .suspended else { return }
             if !self.evictionIsProtected,
+               !self.isOffline,
                let footprintBytes = self.readMemoryFootprintBytes(),
                footprintBytes > self.memoryHighWaterBytes
             {
@@ -170,11 +172,27 @@ final class NotionWebLifecycleController: ObservableObject {
         evictionIsProtected = isProtected
     }
 
+    /// Prevents idle and background RSS eviction while offline so live Notion
+    /// pages stay warm across stashes until connectivity returns. Critical OS
+    /// memory pressure still evicts via `ignoringProtection: true`.
+    func setOffline(_ offline: Bool) {
+        guard isOffline != offline else { return }
+        isOffline = offline
+        if !offline, !isVisible, state == .suspended {
+            if idleTimer == nil {
+                scheduleIdleEviction()
+            }
+            if memoryCheckTimer == nil {
+                scheduleMemoryFootprintCheck()
+            }
+        }
+    }
+
     @discardableResult
     func requestEvictionIfEligible(ignoringProtection: Bool = false) -> Bool {
         guard state == .suspended,
               visibility == .hidden,
-              ignoringProtection || !evictionIsProtected
+              ignoringProtection || (!evictionIsProtected && !isOffline)
         else {
             return false
         }

@@ -11,7 +11,7 @@ final class AppCommandTests: XCTestCase {
         XCTAssertEqual(
             model.groups.map { $0.commands.map(\.id) },
             [
-                [.newNotionPage],
+                [.newNotionPage, .openScratchpad],
                 [.settings, .gettingStarted, .checkForUpdates],
                 [.quit],
             ])
@@ -19,12 +19,15 @@ final class AppCommandTests: XCTestCase {
             model.commands.map(\.title),
             [
                 "New Notion Page",
+                "Offline Scratchpad",
                 "Settings…",
                 "Getting Started…",
                 "Check for Updates…",
                 "Quit Perch",
             ])
         XCTAssertEqual(model.command(for: .newNotionPage)?.keyEquivalent, "n")
+        XCTAssertEqual(model.command(for: .openScratchpad)?.keyEquivalent, "n")
+        XCTAssertEqual(model.command(for: .openScratchpad)?.modifierMask, [.command, .shift])
         XCTAssertEqual(model.command(for: .settings)?.keyEquivalent, ",")
         XCTAssertEqual(model.command(for: .gettingStarted)?.keyEquivalent, "")
         XCTAssertEqual(model.command(for: .checkForUpdates)?.keyEquivalent, "")
@@ -213,6 +216,7 @@ final class AppCommandTests: XCTestCase {
     private func makeModel(events: @escaping (AppCommandID) -> Void) -> AppCommandModel {
         AppCommandModel(
             newNotionPage: { events(.newNotionPage) },
+            openScratchpad: { events(.openScratchpad) },
             settings: { events(.settings) },
             gettingStarted: { events(.gettingStarted) },
             canCheckForUpdates: { true },

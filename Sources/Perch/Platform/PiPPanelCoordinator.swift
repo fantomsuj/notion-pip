@@ -114,6 +114,8 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
         panelPositionController: PanelPositionController? = nil,
         overlayAppearanceController: PanelOverlayAppearanceController? = nil,
         agentStreamController: AgentStreamController? = nil,
+        scratchpadController: OfflineScratchpadController? = nil,
+        onSwitchToPageID: ((String) -> Void)? = nil,
         stashHandle: (any PiPStashHandle)? = nil,
         performanceSignposter: (any PerformanceSignposting)? = AppPerformanceSignposter.shared
     ) {
@@ -237,6 +239,9 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
         panel.isGhostModeEnabledProvider = { [weak overlayAppearanceController] in
             overlayAppearanceController?.isGhostModeEnabled ?? false
         }
+        panel.toggleScratchpadAction = { [weak scratchpadController] in
+            scratchpadController?.toggle()
+        }
         panelSizeController?.bind(to: self)
         panelPositionController?.bind(to: self)
         let contentView = NSHostingView(
@@ -247,12 +252,14 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
                 panelPositionController: panelPositionController,
                 overlayAppearanceController: overlayAppearanceController,
                 agentStreamController: agentStreamController,
+                scratchpadController: scratchpadController,
                 onReloadSavedPin: onReloadSavedPin,
                 onStash: { [weak self] in
                     self?.onExternalPresentationAction?()
                     _ = self?.stashOrRestoreCurrentPage()
                 },
-                onReturnToNotion: onReturnToNotion
+                onReturnToNotion: onReturnToNotion,
+                onSwitchToPageID: onSwitchToPageID
             )
         )
         // The retained panel owns its geometry while SwiftUI swaps the WebView in and out.

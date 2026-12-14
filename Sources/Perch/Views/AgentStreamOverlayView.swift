@@ -3,6 +3,7 @@ import SwiftUI
 
 struct AgentStreamOverlayView: View {
     @ObservedObject var controller: AgentStreamController
+    var onSaveToScratchpad: ((String, String) -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isExpanded = false
 
@@ -201,6 +202,15 @@ struct AgentStreamOverlayView: View {
                     .controlSize(.small)
                     .disabled(text.isEmpty)
                     .accessibilityLabel(AgentStreamAccessibilityLabels.copy)
+                    if showsAccept, let onSaveToScratchpad, !text.isEmpty {
+                        Button("Save to Scratchpad") {
+                            onSaveToScratchpad(label, text)
+                            controller.dismissFromOverlay()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityLabel("Save agent stream output to Offline Scratchpad")
+                    }
                     if showsDismiss {
                         Button(AgentStreamUserFacingCopy.dismissButton) {
                             controller.dismissFromOverlay()

@@ -41,8 +41,13 @@ private actor NotionPageSnapshotDiskStore {
         }
     }
 
-    func readData(from fileURL: URL) -> Data? {
-        try? Data(contentsOf: fileURL)
+    func readDataWithModificationDate(from fileURL: URL) -> (data: Data, capturedAt: Date?)? {
+        guard let data = try? Data(contentsOf: fileURL) else {
+            return nil
+        }
+        let capturedAt = (try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]))?
+            .contentModificationDate
+        return (data, capturedAt)
     }
 
     func prune(in directory: URL, retainingLowercasedFileNames retained: Set<String>) {
@@ -110,9 +115,14 @@ private actor NotionPageSnapshotDiskStore {
     }
 }
 
+struct PageBitmapSnapshot {
+    let image: NSImage
+    let capturedAt: Date?
+}
+
 /// Stores compressed bitmap snapshots of recently viewed Notion pages so cold
-/// wakes and renderer recoveries can display the last known frame immediately
-/// while WebKit boots underneath.
+/// wakes, offline fallbacks, and renderer recoveries can display the last known
+/// frame immediately while WebKit boots or waits for connectivity.
 @MainActor
 final class NotionPageSnapshotStore {
     static let maxInMemorySnapshots = 8
@@ -123,7 +133,7 @@ final class NotionPageSnapshotStore {
     private let maxInMemoryCount: Int
     private let maxDiskCount: Int
     private let diskStore = NotionPageSnapshotDiskStore()
-    private var memoryCache: [String: NSImage] = [:]
+    private var memoryCache: [String: PageBitmapSnapshot] = [:]
     private var insertionOrder: [String] = []
     private var pendingDiskTasks: [UUID: Task<Void, Never>] = [:]
     private var preloadingPageIDs: Set<String> = []
@@ -150,7 +160,7 @@ final class NotionPageSnapshotStore {
             .appendingPathComponent("PageSnapshots", isDirectory: true)
     }
 
-    func image(for pageID: String) -> NSImage? {
+    func snapshot(for pageID: String) -> PageBitmapSnapshot? {
         if let cached = memoryCache[pageID] {
             touch(pageID)
             return cached
@@ -161,8 +171,15 @@ final class NotionPageSnapshotStore {
         else {
             return nil
         }
-        storeInMemory(image, for: pageID)
-        return image
+        let capturedAt = (try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]))?
+            .contentModificationDate
+        let stored = PageBitmapSnapshot(image: image, capturedAt: capturedAt)
+        storeInMemory(stored, for: pageID)
+        return stored
+    }
+
+    func image(for pageID: String) -> NSImage? {
+        snapshot(for: pageID)?.image
     }
 
     /// Warms `memoryCache` from disk off the main thread so a subsequent cold
@@ -177,21 +194,24 @@ final class NotionPageSnapshotStore {
         preloadingPageIDs.insert(pageID)
         let diskStore = self.diskStore
         Task(priority: .utility) { [weak self] in
-            let data = await diskStore.readData(from: fileURL)
+            let loaded = await diskStore.readDataWithModificationDate(from: fileURL)
             guard let self else { return }
             self.preloadingPageIDs.remove(pageID)
             guard self.memoryCache[pageID] == nil,
-                  let data,
-                  let image = NSImage(data: data)
+                  let loaded,
+                  let image = NSImage(data: loaded.data)
             else {
                 return
             }
-            self.storeInMemory(image, for: pageID)
+            self.storeInMemory(
+                PageBitmapSnapshot(image: image, capturedAt: loaded.capturedAt),
+                for: pageID
+            )
         }
     }
 
-    func store(_ image: NSImage, for pageID: String) {
-        storeInMemory(image, for: pageID)
+    func store(_ image: NSImage, for pageID: String, capturedAt: Date = Date()) {
+        storeInMemory(PageBitmapSnapshot(image: image, capturedAt: capturedAt), for: pageID)
         guard let fileURL = fileURL(for: pageID),
               let cgImage = Self.makeCGImage(from: image)
         else {
@@ -255,8 +275,8 @@ final class NotionPageSnapshotStore {
         }
     }
 
-    private func storeInMemory(_ image: NSImage, for pageID: String) {
-        memoryCache[pageID] = image
+    private func storeInMemory(_ snapshot: PageBitmapSnapshot, for pageID: String) {
+        memoryCache[pageID] = snapshot
         touch(pageID)
         while insertionOrder.count > maxInMemoryCount {
             let evicted = insertionOrder.removeFirst()

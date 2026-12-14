@@ -928,6 +928,201 @@ final class NotionWebSessionTests: XCTestCase {
         XCTAssertEqual(session.state, .offline)
     }
 
+    func testOfflineProvisionalFailurePreservesDurableRestorationAndRetainsOfflineSnapshot() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("NotionWebSessionTests-OfflineSnap-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+        let store = NotionPageSnapshotStore(directoryURL: tempDir)
+        let capturedAt = Date(timeIntervalSince1970: 1_700_000_500)
+        let snapshotImage = NSImage(size: NSSize(width: 80, height: 60))
+        snapshotImage.lockFocus()
+        NSColor.systemPurple.setFill()
+        NSRect(x: 0, y: 0, width: 80, height: 60).fill()
+        snapshotImage.unlockFocus()
+
+        let page = try makePage(id: firstPageID, title: "Roadmap")
+        let subURL = try XCTUnwrap(URL(string: "\(page.canonicalURL.absoluteString)?v=subview"))
+        let restoration = try DurablePageRestoration(
+            pageID: page.pageID,
+            validatingLastURL: subURL,
+            scrollX: 0,
+            scrollY: 420,
+            scrollProgress: 0.5,
+            updatedAt: capturedAt
+        )
+        store.store(snapshotImage, for: page.pageID, capturedAt: capturedAt)
+
+        var loadedRequests: [URLRequest] = []
+        let connectivity = StaticNetworkConnectivityMonitor(status: .offline)
+        let session = NotionWebSession(
+            loadRequest: { _, request in loadedRequests.append(request) },
+            snapshotStore: store,
+            connectivityMonitor: connectivity
+        )
+
+        session.activate(page: page, restoration: restoration)
+        XCTAssertEqual(loadedRequests.count, 1)
+        XCTAssertEqual(loadedRequests[0].url, subURL)
+        XCTAssertEqual(loadedRequests[0].cachePolicy, .returnCacheDataElseLoad)
+
+        let webView = try XCTUnwrap(session.webView)
+        session.webView(
+            webView,
+            didFailProvisionalNavigation: nil,
+            withError: NSError(
+                domain: NSURLErrorDomain,
+                code: NSURLErrorNotConnectedToInternet
+            )
+        )
+
+        // Must NOT trigger canonical fallback that wipes durable restoration.
+        XCTAssertEqual(loadedRequests.count, 1)
+        XCTAssertEqual(session.state, .offline)
+        XCTAssertNil(session.coldWakeSnapshotImage)
+        XCTAssertEqual(session.offlineSnapshot?.capturedAt, capturedAt)
+
+        // Reconnecting automatically reloads the preserved sub-URL, not canonical fallback.
+        connectivity.setStatus(.online)
+        XCTAssertEqual(loadedRequests.count, 2)
+        XCTAssertEqual(loadedRequests[1].url, subURL)
+        XCTAssertEqual(loadedRequests[1].cachePolicy, .returnCacheDataElseLoad)
+        XCTAssertNil(session.offlineSnapshot)
+    }
+
+    func testReconnectDefersReloadWhileHiddenAndReloadsOnShow() throws {
+        var loadedURLs: [URL?] = []
+        let connectivity = StaticNetworkConnectivityMonitor(status: .offline)
+        let session = NotionWebSession(
+            loadRequest: { _, request in loadedURLs.append(request.url) },
+            connectivityMonitor: connectivity
+        )
+        let page = try makePage(id: firstPageID, title: "Roadmap")
+        session.activate(page: page)
+        let webView = try XCTUnwrap(session.webView)
+        session.webView(
+            webView,
+            didFailProvisionalNavigation: nil,
+            withError: NSError(
+                domain: NSURLErrorDomain,
+                code: NSURLErrorNotConnectedToInternet
+            )
+        )
+        XCTAssertEqual(session.state, .offline)
+
+        session.panelDidHide()
+        connectivity.setStatus(.online)
+        // Must not reload in the background while stashed.
+        XCTAssertEqual(loadedURLs.count, 1)
+
+        // Showing the panel triggers the deferred reconnect reload.
+        session.panelDidShow()
+        XCTAssertEqual(loadedURLs.count, 2)
+        XCTAssertEqual(session.state, .loading)
+    }
+
+    func testOfflineReloadGuardProtectsActivePageUntilConfirmed() throws {
+        var loadedURLs: [URL?] = []
+        let connectivity = StaticNetworkConnectivityMonitor(status: .online)
+        let session = NotionWebSession(
+            loadRequest: { _, request in loadedURLs.append(request.url) },
+            connectivityMonitor: connectivity
+        )
+        let page = try makePage(id: firstPageID, title: "Roadmap")
+        session.activate(page: page)
+        let webView = try XCTUnwrap(session.webView)
+        session.webView(webView, didFinish: nil)
+        XCTAssertEqual(session.state, .active)
+        XCTAssertEqual(loadedURLs.count, 1)
+
+        connectivity.setStatus(.offline)
+        XCTAssertTrue(session.isNetworkOffline)
+
+        // Reload on a live page while offline asks for confirmation instead of wiping.
+        session.reloadPinnedPage(page)
+        XCTAssertTrue(session.offlineReloadConfirmationPending)
+        XCTAssertEqual(session.state, .active)
+        XCTAssertEqual(loadedURLs.count, 1)
+
+        session.dismissOfflineReloadConfirmation()
+        XCTAssertFalse(session.offlineReloadConfirmationPending)
+
+        // Explicit confirmation forces the reload.
+        session.reloadPinnedPage(page)
+        XCTAssertTrue(session.offlineReloadConfirmationPending)
+        session.confirmOfflineReload()
+        XCTAssertFalse(session.offlineReloadConfirmationPending)
+        XCTAssertEqual(loadedURLs.count, 2)
+        XCTAssertEqual(session.state, .loading)
+    }
+
+    func testOfflineSkipsPrewarmRedirectsNewPageAndParksAnyActivePageInHotPool() throws {
+        var loadedURLs: [URL?] = []
+        var offlineNewPageRequests = 0
+        let connectivity = StaticNetworkConnectivityMonitor(status: .offline)
+        let session = NotionWebSession(
+            loadRequest: { _, request in loadedURLs.append(request.url) },
+            hotWebViewPoolCapacity: 2,
+            connectivityMonitor: connectivity
+        )
+        session.onOfflineNewPageRequested = { offlineNewPageRequests += 1 }
+        let firstPage = try makePage(id: firstPageID, title: "First")
+        let secondPage = try makePage(id: secondPageID, title: "Second")
+
+        // Stashed prewarm is skipped while offline.
+        session.panelDidHide()
+        session.activate(page: firstPage)
+        session.prewarmIfEvicted()
+        XCTAssertTrue(loadedURLs.isEmpty)
+
+        // New Page while offline routes to Scratchpad instead of notion.so/new.
+        session.createNewPage()
+        XCTAssertEqual(offlineNewPageRequests, 1)
+        XCTAssertTrue(loadedURLs.isEmpty)
+
+        // Switching away from an active page while offline parks it even without
+        // explicit hotPoolEligiblePageIDs so returning back stays instant.
+        session.panelDidShow()
+        let firstWebView = try XCTUnwrap(session.webView)
+        session.webView(firstWebView, didFinish: nil)
+        XCTAssertEqual(session.state, .active)
+
+        session.activate(page: secondPage)
+        XCTAssertEqual(session.webViewPoolCount, 2)
+        XCTAssertEqual(session.inactivePooledPageIDs, [firstPage.pageID])
+    }
+
+    func testAppendMarkdownToActivePageFallsBackToPageAppendWhenNoCursorIsActive() throws {
+        let page = try makePage(id: firstPageID, title: "Roadmap")
+        let webView = TrustedURLWebView(url: page.canonicalURL)
+        var evaluations: [NotionEditorSelectionEvaluation] = []
+        let session = NotionWebSession(
+            webView: webView,
+            loadRequest: { _, _ in },
+            selectionEvaluator: { _, evaluation, completion in
+                evaluations.append(evaluation)
+                switch evaluation {
+                case .capture:
+                    completion(.success(nil))
+                case .appendMarkdownToPage:
+                    completion(.success(true))
+                case .restore, .insert, .pasteMarkdown:
+                    completion(.success(false))
+                }
+            }
+        )
+        session.activate(page: page)
+        session.webView(webView, didFinish: nil)
+        XCTAssertTrue(session.canAcceptScratchpadInsertion)
+
+        var inserted = false
+        session.appendMarkdownToActivePage("## Note\n\nHello") { inserted = $0 }
+
+        XCTAssertTrue(inserted)
+        XCTAssertEqual(evaluations, [.capture, .appendMarkdownToPage("## Note\n\nHello")])
+    }
+
     func testOfflineClassificationRejectsUnrelatedAndCancelledFailures() {
         XCTAssertTrue(
             NotionWebSession.isOfflineNavigationError(
@@ -1008,7 +1203,7 @@ final class NotionWebSessionTests: XCTestCase {
                 case .insert:
                     XCTFail("Unexpected insertion evaluation")
                     completion(.success(false))
-                case .pasteMarkdown:
+                case .pasteMarkdown, .appendMarkdownToPage:
                     XCTFail("Unexpected markdown paste evaluation")
                     completion(.success(false))
                 }
@@ -1143,7 +1338,7 @@ final class NotionWebSessionTests: XCTestCase {
                     case .insert:
                         XCTFail("Unexpected insertion evaluation")
                         completion(.success(false))
-                    case .pasteMarkdown:
+                    case .pasteMarkdown, .appendMarkdownToPage:
                         XCTFail("Unexpected markdown paste evaluation")
                         completion(.success(false))
                     }
@@ -1233,6 +1428,8 @@ final class NotionWebSessionTests: XCTestCase {
                     completion(.success(self.validSelectionSnapshotValue(token: "after-\(text)")))
                 case let .pasteMarkdown(text, _):
                     completion(.success(self.validSelectionSnapshotValue(token: "after-\(text)")))
+                case .appendMarkdownToPage:
+                    completion(.success(true))
                 }
             }
         )
@@ -1274,6 +1471,8 @@ final class NotionWebSessionTests: XCTestCase {
                     completion(.success(self.validSelectionSnapshotValue(token: "advanced")))
                 case .pasteMarkdown:
                     completion(.success(self.validSelectionSnapshotValue(token: "advanced")))
+                case .appendMarkdownToPage:
+                    completion(.success(true))
                 }
             }
         )
@@ -2014,6 +2213,9 @@ final class NotionWebSessionTests: XCTestCase {
                 case .pasteMarkdown:
                     insertionEvaluationCount += 1
                     completion(.success(self.validSelectionSnapshotValue()))
+                case .appendMarkdownToPage:
+                    insertionEvaluationCount += 1
+                    completion(.success(true))
                 }
             }
         )
@@ -3627,7 +3829,7 @@ private final class SelectionEvaluationRecorder {
         case .insert:
             XCTFail("Unexpected insertion evaluation")
             completion(.success(false))
-        case .pasteMarkdown:
+        case .pasteMarkdown, .appendMarkdownToPage:
             XCTFail("Unexpected markdown paste evaluation")
             completion(.success(false))
         }

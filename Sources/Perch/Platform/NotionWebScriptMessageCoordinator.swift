@@ -32,6 +32,33 @@ enum NotionScriptMessageOrigin {
     }
 }
 
+enum NotionPageConnectivityState: String, Equatable, Sendable {
+    case online
+    case offline
+}
+
+enum NotionConnectivityBridge {
+    static let handlerName = "perchConnectivity"
+
+    static func state(
+        from body: Any,
+        isMainFrame: Bool,
+        scheme: String,
+        host: String
+    ) -> NotionPageConnectivityState? {
+        guard NotionScriptMessageOrigin.isTrusted(
+            isMainFrame: isMainFrame,
+            scheme: scheme,
+            host: host
+        ),
+              let raw = body as? String
+        else {
+            return nil
+        }
+        return NotionPageConnectivityState(rawValue: raw)
+    }
+}
+
 enum NotionEditorActivityBridge {
     static let handlerName = "perchChromeActivity"
 
@@ -522,11 +549,23 @@ protocol NotionWebScriptMessageHandling: AnyObject {
         from webView: WKWebView?,
         generation: UInt
     )
+
+    func handlePageConnectivity(
+        _ state: NotionPageConnectivityState,
+        from webView: WKWebView?,
+        generation: UInt
+    )
 }
 
 extension NotionWebScriptMessageHandling {
     func handleSPANavigation(
         _: NotionSPANavigationMessage,
+        from _: WKWebView?,
+        generation _: UInt
+    ) {}
+
+    func handlePageConnectivity(
+        _: NotionPageConnectivityState,
         from _: WKWebView?,
         generation _: UInt
     ) {}
@@ -646,6 +685,33 @@ private final class WeakNotionSPANavigationMessageHandler: NSObject, WKScriptMes
 }
 
 @MainActor
+private final class WeakNotionConnectivityMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var delegate: (any NotionWebScriptMessageHandling)?
+    let generation: UInt
+
+    init(generation: UInt) {
+        self.generation = generation
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        guard let connectivityState = NotionConnectivityBridge.state(
+            from: message.body,
+            isMainFrame: message.frameInfo.isMainFrame,
+            scheme: message.frameInfo.securityOrigin.protocol,
+            host: message.frameInfo.securityOrigin.host
+        ) else { return }
+        delegate?.handlePageConnectivity(
+            connectivityState,
+            from: message.webView,
+            generation: generation
+        )
+    }
+}
+
+@MainActor
 final class NotionWebScriptMessageCoordinator {
     weak var delegate: (any NotionWebScriptMessageHandling)?
     private(set) var generation: UInt = 0
@@ -656,6 +722,7 @@ final class NotionWebScriptMessageCoordinator {
     private var scrollHandler: WeakNotionScrollMessageHandler?
     private var usefulContentHandler: WeakNotionUsefulContentMessageHandler?
     private var spaNavigationHandler: WeakNotionSPANavigationMessageHandler?
+    private var connectivityHandler: WeakNotionConnectivityMessageHandler?
 
     init(
         removeBridges: @escaping NotionWebActivityBridgeRemover =
@@ -683,6 +750,7 @@ final class NotionWebScriptMessageCoordinator {
             NotionScrollBridge.handlerName,
             NotionUsefulContentBridge.handlerName,
             NotionSPANavigationBridge.handlerName,
+            NotionConnectivityBridge.handlerName,
         ]
         #if PERCH_DEVELOPER
         names.append(NotionKeyDelayBridge.handlerName)
@@ -714,10 +782,13 @@ final class NotionWebScriptMessageCoordinator {
         usefulContentHandler.delegate = delegate
         let spaNavigationHandler = WeakNotionSPANavigationMessageHandler(generation: generation)
         spaNavigationHandler.delegate = delegate
+        let connectivityHandler = WeakNotionConnectivityMessageHandler(generation: generation)
+        connectivityHandler.delegate = delegate
         self.activityHandler = activityHandler
         self.scrollHandler = scrollHandler
         self.usefulContentHandler = usefulContentHandler
         self.spaNavigationHandler = spaNavigationHandler
+        self.connectivityHandler = connectivityHandler
 
         controller.addUserScript(
             WKUserScript(
@@ -770,6 +841,19 @@ final class NotionWebScriptMessageCoordinator {
             contentWorld: NotionBridgeContentWorld.world,
             name: NotionSPANavigationBridge.handlerName
         )
+        controller.addUserScript(
+            WKUserScript(
+                source: Self.notionHostsOnly(Self.connectivityScript),
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true,
+                in: NotionBridgeContentWorld.world
+            )
+        )
+        controller.add(
+            connectivityHandler,
+            contentWorld: NotionBridgeContentWorld.world,
+            name: NotionConnectivityBridge.handlerName
+        )
         return generation
     }
 
@@ -797,9 +881,28 @@ final class NotionWebScriptMessageCoordinator {
         usefulContentHandler = nil
         spaNavigationHandler?.delegate = nil
         spaNavigationHandler = nil
+        connectivityHandler?.delegate = nil
+        connectivityHandler = nil
         removeBridges(controller)
         generation = nextGeneration?() ?? (generation &+ 1)
     }
+
+    private static let connectivityScript = #"""
+        (() => {
+          if (window.__perchConnectivityInstalled) return;
+          window.__perchConnectivityInstalled = true;
+
+          const post = (state) => {
+            window.webkit?.messageHandlers?.perchConnectivity?.postMessage(state);
+          };
+
+          window.addEventListener('offline', () => post('offline'));
+          window.addEventListener('online', () => post('online'));
+          if (navigator.onLine === false) {
+            post('offline');
+          }
+        })();
+        """#
 
     private static let editorActivityScript = #"""
         (() => {

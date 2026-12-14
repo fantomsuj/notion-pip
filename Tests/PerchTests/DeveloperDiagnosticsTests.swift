@@ -199,7 +199,7 @@ final class DeveloperDiagnosticsTests: XCTestCase {
         coordinator.install(in: controller)
         defer { coordinator.remove(from: controller) }
 
-        XCTAssertEqual(controller.userScripts.count, 3)
+        XCTAssertEqual(controller.userScripts.count, 4)
         XCTAssertTrue(controller.userScripts[0].source.contains("perchKeyDelay"))
         XCTAssertTrue(
             NotionWebScriptMessageCoordinator.handlerNames.contains(NotionKeyDelayBridge.handlerName)

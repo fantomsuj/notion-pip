@@ -93,6 +93,9 @@ enum NotionEditorSelectionEvaluation: Equatable {
     case insert(String, at: NotionEditorSelectionSnapshot)
     /// Paste Markdown so Notion converts structure (headings, lists, fences).
     case pasteMarkdown(String, at: NotionEditorSelectionSnapshot)
+    /// Appends Markdown to the active Notion page's last editable body block
+    /// when no explicit editor cursor is saved (used by Offline Scratchpad).
+    case appendMarkdownToPage(String)
 
     var script: String {
         switch self {
@@ -104,6 +107,8 @@ enum NotionEditorSelectionEvaluation: Equatable {
             Self.insertScript(text: text, snapshot: snapshot)
         case let .pasteMarkdown(markdown, snapshot):
             Self.pasteMarkdownScript(markdown: markdown, snapshot: snapshot)
+        case let .appendMarkdownToPage(markdown):
+            Self.appendMarkdownToPageScript(markdown: markdown)
         }
     }
 
@@ -246,6 +251,121 @@ enum NotionEditorSelectionEvaluation: Equatable {
         snapshot: NotionEditorSelectionSnapshot
     ) -> String {
         mutationScript(mode: "pasteMarkdown", text: markdown, snapshot: snapshot)
+    }
+
+    private static func appendMarkdownToPageScript(markdown: String) -> String {
+        let payload: [String: Any] = ["text": markdown]
+        guard JSONSerialization.isValidJSONObject(payload),
+              let data = try? JSONSerialization.data(withJSONObject: payload),
+              let value = String(data: data, encoding: .utf8)
+        else { return "false" }
+
+        return #"""
+            (() => {
+              const payload = \#(value);
+              const isVisibleEditable = (el) => {
+                if (!(el instanceof Element) || !el.isConnected || !el.isContentEditable) {
+                  return false;
+                }
+                if (el.getAttribute('contenteditable') === 'false') return false;
+                const rect = el.getBoundingClientRect();
+                const style = window.getComputedStyle(el);
+                return rect.width > 0 && rect.height > 0 &&
+                  style.display !== 'none' && style.visibility !== 'hidden';
+              };
+
+              const findTargetEditable = () => {
+                const active = document.activeElement instanceof Element
+                  ? document.activeElement.closest('[contenteditable]')
+                  : null;
+                if (active && isVisibleEditable(active)) {
+                  return { editable: active, preserveSelection: true };
+                }
+
+                const pageContent = document.querySelector('.notion-page-content');
+                const candidates = pageContent
+                  ? Array.from(pageContent.querySelectorAll('[contenteditable="true"]'))
+                  : Array.from(document.querySelectorAll('[data-content-editable-root="true"] [contenteditable="true"], [data-content-editable-root="true"]'));
+                const visible = candidates.filter(isVisibleEditable);
+                if (visible.length === 0) return null;
+                return { editable: visible[visible.length - 1], preserveSelection: false };
+              };
+
+              const target = findTargetEditable();
+              if (!target) return false;
+
+              const { editable, preserveSelection } = target;
+              try {
+                editable.focus({ preventScroll: false });
+                const selection = window.getSelection();
+                if (!selection) return false;
+                if (!preserveSelection || selection.rangeCount === 0) {
+                  const range = document.createRange();
+                  range.selectNodeContents(editable);
+                  range.collapse(false);
+                  selection.removeAllRanges();
+                  selection.addRange(range);
+                }
+
+                const existingText = (editable.textContent || '').trim();
+                const textToPaste = !preserveSelection && existingText.length > 0
+                  ? '\n\n' + payload.text
+                  : payload.text;
+
+                const data = new DataTransfer();
+                data.setData('text/plain', textToPaste);
+                data.setData('text/markdown', textToPaste);
+                const pasteEvent = new ClipboardEvent('paste', {
+                  bubbles: true,
+                  cancelable: true,
+                  clipboardData: data,
+                });
+                const pasteHandled = !editable.dispatchEvent(pasteEvent) || pasteEvent.defaultPrevented;
+                if (pasteHandled) return true;
+
+                const before = editable.textContent;
+                let editorTookInput = false;
+                const noteBeforeInput = (event) => {
+                  if (event.defaultPrevented) editorTookInput = true;
+                };
+                window.addEventListener('beforeinput', noteBeforeInput);
+                let handled = false;
+                try {
+                  handled = document.execCommand('insertText', false, textToPaste);
+                } catch (_) {
+                  handled = false;
+                } finally {
+                  window.removeEventListener('beforeinput', noteBeforeInput);
+                }
+                if (handled || editorTookInput || editable.textContent !== before) {
+                  return true;
+                }
+
+                const range = selection.rangeCount > 0
+                  ? selection.getRangeAt(0)
+                  : document.createRange();
+                if (selection.rangeCount === 0) {
+                  range.selectNodeContents(editable);
+                  range.collapse(false);
+                }
+                range.deleteContents();
+                const inserted = document.createTextNode(textToPaste);
+                range.insertNode(inserted);
+                range.setStartAfter(inserted);
+                range.collapse(true);
+                selection.removeAllRanges();
+                selection.addRange(range);
+                editable.dispatchEvent(new InputEvent('input', {
+                  bubbles: true,
+                  inputType: 'insertFromPaste',
+                  data: textToPaste,
+                }));
+                return true;
+              } catch (_) {
+                return false;
+              }
+            })();
+            """#
     }
 
     private static func mutationScript(

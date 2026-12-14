@@ -1,4 +1,5 @@
 import Foundation
+import os
 @testable import Perch
 import WebKit
 import XCTest
@@ -48,8 +49,8 @@ final class WebKitCacheMaintenanceTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         var currentDate = Date(timeIntervalSince1970: 2_000_000)
-        var measuredBytes: UInt64 = 346 * 1024 * 1024
-        var clearCalls = 0
+        let measuredBytes = OSAllocatedUnfairLock<UInt64>(initialState: 346 * 1024 * 1024)
+        let clearCalls = OSAllocatedUnfairLock(initialState: 0)
         let maintenance = WebKitCacheMaintenance(
             policy: WebKitCacheMaintenancePolicy(
                 diskCacheHighWaterBytes: 128 * 1024 * 1024,
@@ -57,26 +58,26 @@ final class WebKitCacheMaintenanceTests: XCTestCase {
             ),
             userDefaults: defaults,
             now: { currentDate },
-            measureDiskCacheBytes: { measuredBytes },
-            clearDiskCache: { clearCalls += 1 }
+            measureDiskCacheBytes: { measuredBytes.withLock { $0 } },
+            clearDiskCache: { clearCalls.withLock { $0 += 1 } }
         )
 
         let first = await maintenance.runIfNeeded()
         XCTAssertEqual(first, .prunedDiskCache(previousBytes: 346 * 1024 * 1024))
-        XCTAssertEqual(clearCalls, 1)
+        XCTAssertEqual(clearCalls.withLock { $0 }, 1)
 
         // Advance by 12 hours: should be throttled.
         currentDate = currentDate.addingTimeInterval(12 * 60 * 60)
         let second = await maintenance.runIfNeeded()
         XCTAssertEqual(second, .skippedThrottle)
-        XCTAssertEqual(clearCalls, 1)
+        XCTAssertEqual(clearCalls.withLock { $0 }, 1)
 
         // Advance past 24 hours with reduced cache size: measures again, skips pruning.
         currentDate = currentDate.addingTimeInterval(13 * 60 * 60)
-        measuredBytes = 12 * 1024 * 1024
+        measuredBytes.withLock { $0 = 12 * 1024 * 1024 }
         let third = await maintenance.runIfNeeded()
         XCTAssertEqual(third, .belowThreshold(bytes: 12 * 1024 * 1024))
-        XCTAssertEqual(clearCalls, 1)
+        XCTAssertEqual(clearCalls.withLock { $0 }, 1)
     }
 
     func testDirectoryAllocatedBytesMeasuresFilesAndHandlesMissingDirectory() async throws {
@@ -95,5 +96,42 @@ final class WebKitCacheMaintenanceTests: XCTestCase {
 
         let measured = await WebKitCacheMaintenance.directoryAllocatedBytes(at: tempDir)
         XCTAssertGreaterThanOrEqual(measured, 8_192)
+    }
+
+    func testRunIfNeededSkipsWithoutAdvancingThrottleWhenOffline() async throws {
+        let suiteName = "WebKitCacheMaintenanceTests.Offline.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let isOnlineFlag = OSAllocatedUnfairLock(initialState: false)
+        let measureCalls = OSAllocatedUnfairLock(initialState: 0)
+        let clearCalls = OSAllocatedUnfairLock(initialState: 0)
+        let maintenance = WebKitCacheMaintenance(
+            policy: WebKitCacheMaintenancePolicy(
+                diskCacheHighWaterBytes: 128 * 1024 * 1024,
+                minimumMaintenanceInterval: 24 * 60 * 60
+            ),
+            userDefaults: defaults,
+            now: { Date(timeIntervalSince1970: 3_000_000) },
+            isOnline: { isOnlineFlag.withLock { $0 } },
+            measureDiskCacheBytes: {
+                measureCalls.withLock { $0 += 1 }
+                return 256 * 1024 * 1024
+            },
+            clearDiskCache: { clearCalls.withLock { $0 += 1 } }
+        )
+
+        let offlineOutcome = await maintenance.runIfNeeded()
+        XCTAssertEqual(offlineOutcome, .skippedOffline)
+        XCTAssertEqual(measureCalls.withLock { $0 }, 0)
+        XCTAssertEqual(clearCalls.withLock { $0 }, 0)
+        XCTAssertNil(defaults.object(forKey: WebKitCacheMaintenance.lastCheckDefaultsKey))
+
+        // Once back online, maintenance runs immediately without being throttled.
+        isOnlineFlag.withLock { $0 = true }
+        let onlineOutcome = await maintenance.runIfNeeded()
+        XCTAssertEqual(onlineOutcome, .prunedDiskCache(previousBytes: 256 * 1024 * 1024))
+        XCTAssertEqual(measureCalls.withLock { $0 }, 1)
+        XCTAssertEqual(clearCalls.withLock { $0 }, 1)
     }
 }

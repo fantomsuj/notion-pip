@@ -18,7 +18,7 @@ final class NotionWebScriptMessageCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(firstGeneration, 1)
         XCTAssertEqual(coordinator.generation, 1)
-        XCTAssertEqual(firstController.userScripts.count, 3)
+        XCTAssertEqual(firstController.userScripts.count, 4)
         XCTAssertTrue(
             firstController.userScripts.allSatisfy {
                 $0.injectionTime == .atDocumentStart && $0.isForMainFrameOnly
@@ -27,6 +27,7 @@ final class NotionWebScriptMessageCoordinatorTests: XCTestCase {
         XCTAssertTrue(firstController.userScripts[0].source.contains("beforeinput"))
         XCTAssertTrue(firstController.userScripts[1].source.contains("pagehide"))
         XCTAssertTrue(firstController.userScripts[2].source.contains("MutationObserver"))
+        XCTAssertTrue(firstController.userScripts[3].source.contains("perchConnectivity"))
         XCTAssertTrue(
             firstController.userScripts[2].source.contains("perchUsefulContent")
         )
@@ -53,7 +54,60 @@ final class NotionWebScriptMessageCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(secondGeneration, 3)
         XCTAssertEqual(coordinator.generation, 3)
-        XCTAssertEqual(secondController.userScripts.count, 3)
+        XCTAssertEqual(secondController.userScripts.count, 4)
+    }
+
+    func testConnectivityBridgeAcceptsOnlyTrustedMainFrameStates() {
+        XCTAssertEqual(
+            NotionConnectivityBridge.state(
+                from: "offline",
+                isMainFrame: true,
+                scheme: "https",
+                host: "www.notion.so"
+            ),
+            .offline
+        )
+        XCTAssertEqual(
+            NotionConnectivityBridge.state(
+                from: "online",
+                isMainFrame: true,
+                scheme: "HTTPS",
+                host: "app.notion.com"
+            ),
+            .online
+        )
+        XCTAssertNil(
+            NotionConnectivityBridge.state(
+                from: "offline",
+                isMainFrame: false,
+                scheme: "https",
+                host: "www.notion.so"
+            )
+        )
+        XCTAssertNil(
+            NotionConnectivityBridge.state(
+                from: "offline",
+                isMainFrame: true,
+                scheme: "http",
+                host: "www.notion.so"
+            )
+        )
+        XCTAssertNil(
+            NotionConnectivityBridge.state(
+                from: "offline",
+                isMainFrame: true,
+                scheme: "https",
+                host: "example.com"
+            )
+        )
+        XCTAssertNil(
+            NotionConnectivityBridge.state(
+                from: "unknown",
+                isMainFrame: true,
+                scheme: "https",
+                host: "www.notion.so"
+            )
+        )
     }
 
     func testUsefulContentBridgeAcceptsOnlyTrustedMainFrameStates() {
@@ -318,7 +372,7 @@ final class NotionWebScriptMessageCoordinatorTests: XCTestCase {
         coordinator.remove(from: controller)
         coordinator.install(in: controller)
 
-        XCTAssertEqual(controller.userScripts.count, 3)
+        XCTAssertEqual(controller.userScripts.count, 4)
         coordinator.remove(from: controller)
         XCTAssertTrue(controller.userScripts.isEmpty)
     }

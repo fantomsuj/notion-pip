@@ -128,6 +128,49 @@ final class NotionWebLifecycleControllerTests: XCTestCase {
             .loadActivePage
         )
     }
+
+    func testOfflineModePausesIdleAndMemoryThresholdEvictionUntilBackOnline() {
+        var evictionCount = 0
+        var idleActions: [@MainActor () -> Void] = []
+        var memoryActions: [@MainActor () -> Void] = []
+        let footprint = FootprintBox(bytes: 950 * 1024 * 1024)
+        let controller = NotionWebLifecycleController(
+            initialState: .active,
+            idleDelay: 60,
+            scheduleEviction: { _, action in
+                idleActions.append(action)
+                return AnyCancellable {}
+            },
+            memoryCheckInterval: 30,
+            memoryHighWaterBytes: 900 * 1024 * 1024,
+            scheduleMemoryCheck: { _, action in
+                memoryActions.append(action)
+                return AnyCancellable {}
+            },
+            readMemoryFootprintBytes: { footprint.bytes }
+        )
+        controller.onEvictionRequested = { evictionCount += 1 }
+        controller.setOffline(true)
+        controller.panelDidHide()
+        controller.suspend(hasWebView: true)
+
+        // Idle timer and RSS check reschedule without evicting while offline.
+        idleActions.last?()
+        memoryActions.last?()
+        XCTAssertEqual(evictionCount, 0)
+        XCTAssertFalse(controller.requestEvictionIfEligible())
+
+        // Critical OS memory pressure can still force eviction.
+        XCTAssertTrue(controller.requestEvictionIfEligible(ignoringProtection: true))
+        XCTAssertEqual(evictionCount, 1)
+
+        // Re-suspend and transition back online -> normal eviction resumes.
+        controller.setState(.active)
+        controller.suspend(hasWebView: true)
+        controller.setOffline(false)
+        XCTAssertTrue(controller.requestEvictionIfEligible())
+        XCTAssertEqual(evictionCount, 2)
+    }
 }
 
 @MainActor

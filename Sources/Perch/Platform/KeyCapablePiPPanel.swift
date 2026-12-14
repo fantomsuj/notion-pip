@@ -32,6 +32,7 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
     var isCompactPiPModeEnabledProvider: (@MainActor () -> Bool)?
     var toggleGhostModeAction: (@MainActor () -> Void)?
     var isGhostModeEnabledProvider: (@MainActor () -> Bool)?
+    var toggleScratchpadAction: (@MainActor () -> Void)?
 
     override var contentView: NSView? {
         didSet {
@@ -118,12 +119,21 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
             }
         }
 
+        if flags == [.command, .shift], chars == "n", toggleScratchpadAction != nil, isVisible {
+            perchToggleScratchpad(nil)
+            return true
+        }
+
         if flags == [.command, .option], chars == "g", toggleGhostModeAction != nil, isVisible {
             perchToggleGhostMode(nil)
             return true
         }
 
         return false
+    }
+
+    @objc func perchToggleScratchpad(_ sender: Any?) {
+        toggleScratchpadAction?()
     }
 
     @objc func perchZoomIn(_ sender: Any?) {

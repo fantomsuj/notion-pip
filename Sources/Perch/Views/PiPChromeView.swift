@@ -160,6 +160,8 @@ struct PiPChromeView: View {
 
     @ObservedObject var webSession: NotionWebSession
     private let agentStreamController: AgentStreamController
+    @ObservedObject private var scratchpadController: OfflineScratchpadController
+    private let hasScratchpad: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilitySwitchControlEnabled) private var switchControlEnabled
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
@@ -175,6 +177,7 @@ struct PiPChromeView: View {
     let onReloadSavedPin: () -> Void
     let onStash: () -> Void
     let onReturnToNotion: () -> Void
+    let onSwitchToPageID: ((String) -> Void)?
     var showsTopControls: Bool {
         Self.shouldShowTopControls(
             isHoveringTopEdge: topControlsHover.isHovering,
@@ -221,9 +224,11 @@ struct PiPChromeView: View {
         panelPositionController: PanelPositionController? = nil,
         overlayAppearanceController: PanelOverlayAppearanceController? = nil,
         agentStreamController: AgentStreamController? = nil,
+        scratchpadController: OfflineScratchpadController? = nil,
         onReloadSavedPin: @escaping () -> Void = {},
         onStash: @escaping () -> Void = {},
-        onReturnToNotion: @escaping () -> Void = {}
+        onReturnToNotion: @escaping () -> Void = {},
+        onSwitchToPageID: ((String) -> Void)? = nil
     ) {
         self.webSession = webSession
         self.commandModel = commandModel
@@ -233,9 +238,17 @@ struct PiPChromeView: View {
         self.agentStreamController =
             agentStreamController
             ?? AgentStreamController(target: webSession, notifier: AgentStreamNotifierNoOp())
+        hasScratchpad = scratchpadController != nil
+        self.scratchpadController =
+            scratchpadController
+            ?? OfflineScratchpadController(
+                store: InMemoryOfflineScratchpadStore(),
+                target: webSession
+            )
         self.onReloadSavedPin = onReloadSavedPin
         self.onStash = onStash
         self.onReturnToNotion = onReturnToNotion
+        self.onSwitchToPageID = onSwitchToPageID
     }
 
     func repinCurrentPage() {
@@ -285,7 +298,9 @@ struct PiPChromeView: View {
                         webView: webView,
                         pooledWebViews: webSession.pooledWebViews
                     )
-                } else if !Self.showsColdWakeSnapshot(for: webSession) {
+                } else if !Self.showsColdWakeSnapshot(for: webSession),
+                          webSession.state != .offline
+                {
                     let emptyPage = EmptyPageChromePresentation.missingPage
                     ContentUnavailableView {
                         Label(emptyPage.title, systemImage: "doc.text.magnifyingglass")
@@ -297,6 +312,11 @@ struct PiPChromeView: View {
                         }
                         .accessibilityLabel(emptyPage.actionAccessibilityLabel)
                     }
+                }
+
+                if webSession.state == .offline {
+                    offlineContentOverlay
+                        .transition(.opacity)
                 }
 
                 if let snapshotImage = webSession.coldWakeSnapshotImage {
@@ -312,16 +332,40 @@ struct PiPChromeView: View {
                         .accessibilityHidden(true)
                         .transition(.opacity)
                 }
+
+                if hasScratchpad, scratchpadController.isPresented {
+                    OfflineScratchpadView(
+                        controller: scratchpadController,
+                        onSwitchToTargetPageID: onSwitchToPageID
+                    )
+                    .transition(.opacity)
+                }
             }
             .animation(
                 reduceMotion ? nil : .easeOut(duration: 0.16),
                 value: webSession.coldWakeSnapshotImage != nil
             )
+            .animation(
+                reduceMotion ? nil : .easeInOut(duration: MotionTokens.Duration.quick),
+                value: scratchpadController.isPresented
+            )
         }
         .background(DesignTokens.Colors.background)
         .disablesAnimationOnColorSchemeChange()
         .overlay(alignment: .bottomLeading) {
-            AgentStreamOverlayView(controller: agentStreamController)
+            if !scratchpadController.isPresented {
+                AgentStreamOverlayView(
+                    controller: agentStreamController,
+                    onSaveToScratchpad: hasScratchpad
+                        ? { label, markdown in
+                            _ = scratchpadController.captureFromAgentStream(
+                                label: label,
+                                markdown: markdown
+                            )
+                        }
+                        : nil
+                )
+            }
         }
         .overlay(alignment: .bottomTrailing) {
             VStack(alignment: .trailing, spacing: DesignTokens.Spacing.compact) {
@@ -465,6 +509,35 @@ struct PiPChromeView: View {
                 .accessibilityLabel(Self.primaryActionAccessibilityLabel)
                 .help(Self.primaryActionHelp)
 
+                if hasScratchpad {
+                    Button {
+                        scratchpadController.toggle()
+                    } label: {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: "square.and.pencil")
+                                .frame(
+                                    width: PanelCornerControls.minimumHitTarget,
+                                    height: PanelCornerControls.minimumHitTarget
+                                )
+                                .contentShape(Rectangle())
+                            if scratchpadController.pendingCount > 0 {
+                                Circle()
+                                    .fill(DesignTokens.Colors.action)
+                                    .frame(width: 6, height: 6)
+                                    .offset(x: -4, y: 4)
+                            }
+                        }
+                    }
+                    .chromePressStyle()
+                    .foregroundStyle(
+                        scratchpadController.isPresented
+                            ? DesignTokens.Colors.action
+                            : DesignTokens.Colors.primaryText
+                    )
+                    .accessibilityLabel("Offline Scratchpad")
+                    .help("Open Offline Scratchpad (⇧⌘N)")
+                }
+
                 Button {
                     webSession.presentCommandPalette()
                 } label: {
@@ -550,7 +623,12 @@ struct PiPChromeView: View {
             sessionState: webSession.state,
             browserLogin: NotionBrowserLoginPresentation(
                 state: webSession.browserLoginState
-            )
+            ),
+            isNetworkOffline: webSession.isNetworkOffline,
+            offlineReloadConfirmationPending: webSession.offlineReloadConfirmationPending,
+            readyScratchpadNoteCount: hasScratchpad && scratchpadController.showsReadyToSendBanner
+                ? scratchpadController.pendingCount
+                : 0
         )
     }
 
@@ -562,12 +640,82 @@ struct PiPChromeView: View {
         switch statusBannerKind {
         case let .browserLogin(presentation):
             return "login:\(presentation.message)"
+        case .offlineReloadGuard:
+            return "offlineReloadGuard"
         case .offline:
             return "offline"
+        case .offlineLive:
+            return "offlineLive"
+        case let .scratchpadReady(count):
+            return "scratchpadReady:\(count)"
         case .failedLoad:
             return "failed"
         case nil:
             return "none"
+        }
+    }
+
+    @ViewBuilder
+    private var offlineContentOverlay: some View {
+        if let snapshot = webSession.offlineSnapshot {
+            ZStack(alignment: .bottomLeading) {
+                Color.clear
+                    .overlay(alignment: .topLeading) {
+                        Image(nsImage: snapshot.image)
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fill)
+                    }
+                    .clipped()
+                    .allowsHitTesting(false)
+
+                HStack(spacing: DesignTokens.Spacing.compact) {
+                    Image(systemName: "photo")
+                        .font(.caption2)
+                        .foregroundStyle(DesignTokens.Colors.secondaryText)
+                    if let capturedAt = snapshot.capturedAt {
+                        Text("Offline preview · Captured \(capturedAt.formatted(.relative(presentation: .named)))")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(DesignTokens.Colors.primaryText)
+                    } else {
+                        Text("Offline preview")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(DesignTokens.Colors.primaryText)
+                    }
+                }
+                .padding(.horizontal, DesignTokens.Spacing.control)
+                .padding(.vertical, DesignTokens.Spacing.compact)
+                .background(.regularMaterial, in: Capsule())
+                .overlay {
+                    Capsule()
+                        .stroke(DesignTokens.Colors.border.opacity(0.6), lineWidth: 0.5)
+                }
+                .padding(DesignTokens.Spacing.control)
+                .allowsHitTesting(false)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Offline snapshot preview")
+        } else {
+            ContentUnavailableView {
+                Label("You're offline", systemImage: "wifi.slash")
+            } description: {
+                Text(destinationChrome.offlineMessage)
+            } actions: {
+                HStack(spacing: DesignTokens.Spacing.control) {
+                    if hasScratchpad {
+                        Button("Open Scratchpad") {
+                            scratchpadController.open()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    Button("Retry") {
+                        repinCurrentPage()
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(DesignTokens.Colors.background)
         }
     }
 
@@ -612,6 +760,30 @@ struct PiPChromeView: View {
             .accessibilityElement(children: .contain)
 
             Divider()
+        case .offlineReloadGuard:
+            HStack(spacing: DesignTokens.Spacing.control) {
+                Label(
+                    "You're offline. Reloading will clear this live page.",
+                    systemImage: "exclamationmark.triangle"
+                )
+                .font(.caption)
+                Spacer()
+                Button("Keep Page") {
+                    webSession.dismissOfflineReloadConfirmation()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                Button("Reload Anyway") {
+                    webSession.confirmOfflineReload()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, DesignTokens.Spacing.control)
+            .padding(.vertical, DesignTokens.Spacing.compact)
+            .accessibilityElement(children: .contain)
+
+            Divider()
         case .offline:
             HStack(spacing: DesignTokens.Spacing.control) {
                 Label(
@@ -619,6 +791,62 @@ struct PiPChromeView: View {
                     systemImage: "wifi.slash"
                 )
                 .font(.caption)
+                Spacer()
+                if hasScratchpad {
+                    Button("Scratchpad") {
+                        scratchpadController.open()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                Button("Retry", action: repinCurrentPage)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityLabel("Retry loading page")
+            }
+            .padding(.horizontal, DesignTokens.Spacing.control)
+            .padding(.vertical, DesignTokens.Spacing.compact)
+            .accessibilityElement(children: .contain)
+
+            Divider()
+        case .offlineLive:
+            HStack(spacing: DesignTokens.Spacing.control) {
+                Label(
+                    "Offline · Keeping page open",
+                    systemImage: "wifi.slash"
+                )
+                .font(.caption)
+                .foregroundStyle(DesignTokens.Colors.secondaryText)
+                Spacer()
+                if hasScratchpad {
+                    Button("Scratchpad") {
+                        scratchpadController.open()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+            .padding(.horizontal, DesignTokens.Spacing.control)
+            .padding(.vertical, DesignTokens.Spacing.compact)
+            .accessibilityElement(children: .contain)
+
+            Divider()
+        case let .scratchpadReady(count):
+            HStack(spacing: DesignTokens.Spacing.control) {
+                Label(
+                    count == 1
+                        ? "1 scratchpad note ready"
+                        : "\(count) scratchpad notes ready",
+                    systemImage: "square.and.pencil"
+                )
+                .font(.caption)
+                .foregroundStyle(DesignTokens.Colors.primaryText)
+                Spacer()
+                Button("Review & Send") {
+                    scratchpadController.open()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
             }
             .padding(.horizontal, DesignTokens.Spacing.control)
             .padding(.vertical, DesignTokens.Spacing.compact)
@@ -647,19 +875,31 @@ struct PiPChromeView: View {
 
 enum PiPStatusBannerKind: Equatable {
     case browserLogin(NotionBrowserLoginPresentation)
+    case offlineReloadGuard
     case offline
+    case offlineLive
+    case scratchpadReady(count: Int)
     case failedLoad
 
     init?(
         sessionState: NotionWebSessionState,
-        browserLogin: NotionBrowserLoginPresentation?
+        browserLogin: NotionBrowserLoginPresentation?,
+        isNetworkOffline: Bool = false,
+        offlineReloadConfirmationPending: Bool = false,
+        readyScratchpadNoteCount: Int = 0
     ) {
         if let browserLogin {
             self = .browserLogin(browserLogin)
+        } else if offlineReloadConfirmationPending {
+            self = .offlineReloadGuard
         } else if sessionState == .offline {
             self = .offline
         } else if case .failed = sessionState {
             self = .failedLoad
+        } else if isNetworkOffline, sessionState == .active {
+            self = .offlineLive
+        } else if readyScratchpadNoteCount > 0 {
+            self = .scratchpadReady(count: readyScratchpadNoteCount)
         } else {
             return nil
         }

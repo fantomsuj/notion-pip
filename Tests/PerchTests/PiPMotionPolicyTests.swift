@@ -226,6 +226,34 @@ final class PiPMotionPolicyTests: XCTestCase {
             PiPStatusBannerKind(sessionState: .failed("x"), browserLogin: nil),
             .failedLoad
         )
+        XCTAssertEqual(
+            PiPStatusBannerKind(
+                sessionState: .active,
+                browserLogin: nil,
+                isNetworkOffline: true,
+                offlineReloadConfirmationPending: true,
+                readyScratchpadNoteCount: 2
+            ),
+            .offlineReloadGuard
+        )
+        XCTAssertEqual(
+            PiPStatusBannerKind(
+                sessionState: .active,
+                browserLogin: nil,
+                isNetworkOffline: true,
+                readyScratchpadNoteCount: 2
+            ),
+            .offlineLive
+        )
+        XCTAssertEqual(
+            PiPStatusBannerKind(
+                sessionState: .active,
+                browserLogin: nil,
+                isNetworkOffline: false,
+                readyScratchpadNoteCount: 2
+            ),
+            .scratchpadReady(count: 2)
+        )
         XCTAssertNil(PiPStatusBannerKind(sessionState: .active, browserLogin: nil))
         XCTAssertNil(PiPStatusBannerKind(sessionState: .loading, browserLogin: nil))
     }

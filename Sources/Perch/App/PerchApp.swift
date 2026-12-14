@@ -87,8 +87,10 @@ private final class AppComposition {
     private let panelSizeController: PanelSizeController
     private let panelPositionController: PanelPositionController
     private let overlayAppearanceController: PanelOverlayAppearanceController
+    private let connectivityMonitor: NetworkConnectivityMonitor
     private let webSession: NotionWebSession
-    private let webKitCacheMaintenance = WebKitCacheMaintenance()
+    private let scratchpadController: OfflineScratchpadController
+    private let webKitCacheMaintenance: WebKitCacheMaintenance
     private let allowsBackgroundLaunchPrewarm: @MainActor () -> Bool
     private let agentStreamingService: AgentStreamingService
     private let agentStreamNotificationDelegate: AgentStreamNotificationDelegate
@@ -104,6 +106,7 @@ private final class AppComposition {
 
     func applicationDidFinishLaunching() {
         didFinishLaunching = true
+        connectivityMonitor.start()
         NotionContentBlockerController.shared.precompile()
         updaterController.start()
         agentStreamingService.startIfPreferred()
@@ -154,6 +157,8 @@ private final class AppComposition {
         launchPrewarmTask = nil
         cacheMaintenanceTask?.cancel()
         cacheMaintenanceTask = nil
+        scratchpadController.flushPendingSave()
+        connectivityMonitor.stop()
         await saveActivePageRestoration()
         await webSession.captureActivePageSnapshotForTermination()
         await agentStreamingService.prepareForTermination()
@@ -163,9 +168,20 @@ private final class AppComposition {
         let actionRelay = AppCommandActionRelay()
         let onboardingPreferenceStore = OnboardingPreferenceStore()
         let overlayAppearanceController = PanelOverlayAppearanceController()
-        let webSession = NotionWebSession(
-            compactPiPModeEnabled: overlayAppearanceController.preferences.compactPiPModeEnabled
+        let connectivityMonitor = NetworkConnectivityMonitor()
+        let webKitCacheMaintenance = WebKitCacheMaintenance(
+            isOnline: { !connectivityMonitor.status.isOffline }
         )
+        let webSession = NotionWebSession(
+            compactPiPModeEnabled: overlayAppearanceController.preferences.compactPiPModeEnabled,
+            connectivityMonitor: connectivityMonitor
+        )
+        let scratchpadController = OfflineScratchpadController(
+            target: webSession
+        )
+        webSession.onOfflineNewPageRequested = { [weak scratchpadController] in
+            scratchpadController?.open(creatingNewNote: true)
+        }
         overlayAppearanceController.onCompactPiPModeChange = { [weak webSession] enabled in
             webSession?.setCompactPiPModeEnabled(enabled)
         }
@@ -212,6 +228,7 @@ private final class AppComposition {
         let updaterController = AppUpdaterController()
         let commandModel = AppCommandModel(
             newNotionPage: { actionRelay.openNewNotionPage() },
+            openScratchpad: { actionRelay.openScratchpad() },
             settings: { actionRelay.showSettings() },
             gettingStarted: { actionRelay.showGettingStarted() },
             hasPendingUpdate: { updaterController.reminder.isPending },
@@ -234,6 +251,7 @@ private final class AppComposition {
             dropTitleProvider: pageRepository
         )
         let stashHandle = notionPageDropComposition.stashHandle
+        let switchToPageIDRelay = SwitchToPageIDRelay()
         let panelCoordinator = PiPPanelCoordinator(
             webSession: webSession,
             commandModel: commandModel,
@@ -243,6 +261,8 @@ private final class AppComposition {
             panelPositionController: panelPositionController,
             overlayAppearanceController: overlayAppearanceController,
             agentStreamController: agentStreamController,
+            scratchpadController: scratchpadController,
+            onSwitchToPageID: switchToPageIDRelay.perform,
             stashHandle: stashHandle
         )
         let allowsBackgroundLaunchPrewarm: @MainActor () -> Bool = {
@@ -266,6 +286,35 @@ private final class AppComposition {
         }
         actionRelay.newNotionPageAction = { [weak runtime] in
             runtime?.createNewNotionPage()
+        }
+        actionRelay.openScratchpadAction = { [weak runtime, weak scratchpadController] in
+            guard let scratchpadController else { return }
+            _ = runtime?.pinCoordinator.showCurrentPage()
+            scratchpadController.open()
+        }
+        switchToPageIDRelay.handler = { [weak runtime] pageID in
+            guard let runtime, let pageRepository else { return }
+            Task { @MainActor [weak runtime] in
+                guard let runtime,
+                      let workingSet = try? await pageRepository.workingSet()
+                else {
+                    return
+                }
+                let canonical = PageWorkingSetPolicy.standard.canonicalID(pageID)
+                let match = (workingSet.pinnedPages + workingSet.recentPages)
+                    .first { PageWorkingSetPolicy.standard.canonicalID($0.pageID) == canonical }
+                if let match,
+                   let basePage = try? NotionPageReference(validating: match.canonicalURL)
+                {
+                    let page = basePage.resolvingDisplayTitle(match.displayTitle)
+                    let restoration = workingSet.restoration(for: canonical)
+                    runtime.activate(
+                        page: page,
+                        source: .pageSwitcher,
+                        restoration: restoration
+                    )
+                }
+            }
         }
         webSession.onPageResolved = { [weak runtime, weak webSession] page in
             // A rename of the open page (Notion does one per keystroke in the
@@ -398,7 +447,10 @@ private final class AppComposition {
         self.panelSizeController = panelSizeController
         self.panelPositionController = panelPositionController
         self.overlayAppearanceController = overlayAppearanceController
+        self.connectivityMonitor = connectivityMonitor
         self.webSession = webSession
+        self.scratchpadController = scratchpadController
+        self.webKitCacheMaintenance = webKitCacheMaintenance
         self.allowsBackgroundLaunchPrewarm = allowsBackgroundLaunchPrewarm
         self.agentStreamingService = agentStreamingService
         self.agentStreamNotificationDelegate = agentStreamNotificationDelegate
@@ -477,6 +529,15 @@ private final class PiPRecentPageSelectionRelay {
 
     func currentPage() -> NotionPageReference? {
         currentPageProvider()
+    }
+}
+
+@MainActor
+private final class SwitchToPageIDRelay {
+    var handler: (String) -> Void = { _ in }
+
+    func perform(_ pageID: String) {
+        handler(pageID)
     }
 }
 

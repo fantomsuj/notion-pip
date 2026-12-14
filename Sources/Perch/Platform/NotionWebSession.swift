@@ -103,7 +103,7 @@ enum NotionMemoryPressureLevel: Equatable {
 
 @MainActor
 final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
-    NotionWebScriptMessageHandling, AgentStreamTarget
+    NotionWebScriptMessageHandling, AgentStreamTarget, OfflineScratchpadInsertionTarget
 {
     private enum WebContentRecoveryState: Equatable {
         case ready
@@ -154,6 +154,9 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     @Published private(set) var webView: WKWebView?
     @Published private(set) var pooledWebViews: [WKWebView] = []
     @Published private(set) var coldWakeSnapshotImage: NSImage?
+    @Published private(set) var offlineSnapshot: PageBitmapSnapshot?
+    @Published private(set) var isNetworkOffline = false
+    @Published private(set) var offlineReloadConfirmationPending = false
     @Published private(set) var currentPageZoom: Double = PageZoomPolicy.defaultZoom
     @Published private(set) var zoomFeedbackToken: UInt = 0
     var state: NotionWebSessionState {
@@ -165,6 +168,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     private(set) var activePage: NotionPageReference?
     @Published private(set) var activeCustomURL: CustomPinnedURL?
     var onPageResolved: (@MainActor (NotionPageReference) -> Void)?
+    var onOfflineNewPageRequested: (@MainActor () -> Void)?
     private(set) var isCreatingNewPage = false
     static let newPageURL = URL(string: "https://www.notion.so/new")!
     private let openURL: @MainActor (URL) -> Void
@@ -197,11 +201,13 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     private let coldWakeSnapshotFallbackDelay: TimeInterval
     private let spaNavigator: NotionWebSPANavigator
     private let spaNavigationTimeout: TimeInterval
+    private let offlineSPANavigationTimeout: TimeInterval
     private let scheduleSPANavigationTimeout: NotionWebEvictionScheduler
     private let workingSetPolicy: PageWorkingSetPolicy
     private let hotWebViewPoolCapacity: Int
     private let pageZoomStore: any PageZoomPersisting
     private let compactPiPStyleApplicator: @MainActor (WKWebView, Bool) -> Void
+    private let connectivityMonitor: any NetworkConnectivityMonitoring
     private(set) var compactPiPModeEnabled: Bool
     private var hotPoolEligiblePageIDs: Set<String> = []
     private var activeSlot: WebViewSlot?
@@ -215,6 +221,9 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     private var coldWakeSnapshotFallbackTimer: AnyCancellable?
     private var coldWakeSnapshotGeneration: UInt = 0
     private var lifecycleObservation: AnyCancellable?
+    private var connectivityObservation: AnyCancellable?
+    private var pageReportedOffline = false
+    private var pendingReconnectReload = false
     private var memoryPressureSource: DispatchSourceMemoryPressure?
     /// The page or custom URL whose renderer died while the panel was hidden.
     /// It reloads on the next show.
@@ -336,6 +345,82 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     var isAgentStreamTargetAvailable: Bool {
         guard activeCustomURL == nil, let pageID = activePage?.pageID else { return false }
         return loadedPageID == pageID && webView != nil
+    }
+
+    var canAcceptScratchpadInsertion: Bool {
+        guard activeCustomURL == nil,
+              state == .active,
+              webView != nil,
+              webContentRecoveryState == .ready,
+              let pageID = activePage?.pageID
+        else {
+            return false
+        }
+        return loadedPageID == pageID
+    }
+
+    func appendMarkdownToActivePage(
+        _ markdown: String,
+        completion: @escaping @MainActor (Bool) -> Void
+    ) {
+        let trimmed = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              canAcceptScratchpadInsertion,
+              let webView,
+              let pageID = activePage?.pageID,
+              Self.isTrustedSelectionContext(webView, pageID: pageID)
+        else {
+            completion(false)
+            return
+        }
+
+        let fallbackAppend: @MainActor () -> Void = { [weak self, weak webView] in
+            guard let self,
+                  let webView,
+                  self.webView === webView,
+                  self.activePage?.pageID == pageID,
+                  self.loadedPageID == pageID
+            else {
+                completion(false)
+                return
+            }
+            self.selectionEvaluator(webView, .appendMarkdownToPage(trimmed)) { result in
+                if case let .success(value) = result, (value as? Bool) == true {
+                    completion(true)
+                } else {
+                    completion(false)
+                }
+            }
+        }
+
+        if savedEditorSelection?.pageID == pageID {
+            pasteMarkdownAtSavedEditorCursor(trimmed) { inserted in
+                if inserted {
+                    completion(true)
+                } else {
+                    fallbackAppend()
+                }
+            }
+            return
+        }
+
+        rememberCurrentEditorCursor { [weak self] remembered in
+            guard let self else {
+                completion(false)
+                return
+            }
+            if remembered {
+                self.pasteMarkdownAtSavedEditorCursor(trimmed) { inserted in
+                    if inserted {
+                        completion(true)
+                    } else {
+                        fallbackAppend()
+                    }
+                }
+            } else {
+                fallbackAppend()
+            }
+        }
     }
 
     var agentStreamOpaquePageID: String? {
@@ -596,6 +681,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         spaNavigator: @escaping NotionWebSPANavigator =
             NotionWebSession.performSPANavigation(in:request:completion:),
         spaNavigationTimeout: TimeInterval = NotionWebSession.spaNavigationTimeout,
+        offlineSPANavigationTimeout: TimeInterval = NotionWebSession.defaultOfflineSPANavigationTimeout,
         scheduleSPANavigationTimeout: @escaping NotionWebEvictionScheduler =
             NotionWebSession.scheduleOnMainActor(after:action:),
         hotWebViewPoolCapacity: Int = NotionWebSession.defaultHotWebViewPoolCapacity,
@@ -603,7 +689,8 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         pageZoomStore: any PageZoomPersisting = PageZoomStore(),
         compactPiPModeEnabled: Bool = PanelOverlayPreferences.default.compactPiPModeEnabled,
         compactPiPStyleApplicator: @escaping @MainActor (WKWebView, Bool) -> Void =
-            NotionWebSession.applyCompactPiPStyle(to:enabled:)
+            NotionWebSession.applyCompactPiPStyle(to:enabled:),
+        connectivityMonitor: (any NetworkConnectivityMonitoring)? = nil
     ) {
         self.webView = nil
         self.scheduleCaptureTimeout = scheduleCaptureTimeout
@@ -650,13 +737,24 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         self.scheduleColdWakeSnapshotFallback = scheduleColdWakeSnapshotFallback
         self.spaNavigator = spaNavigator
         self.spaNavigationTimeout = spaNavigationTimeout
+        self.offlineSPANavigationTimeout = offlineSPANavigationTimeout
         self.scheduleSPANavigationTimeout = scheduleSPANavigationTimeout
         self.workingSetPolicy = workingSetPolicy
         self.hotWebViewPoolCapacity = max(1, hotWebViewPoolCapacity)
         self.pageZoomStore = pageZoomStore
         self.compactPiPModeEnabled = compactPiPModeEnabled
         self.compactPiPStyleApplicator = compactPiPStyleApplicator
+        self.connectivityMonitor = connectivityMonitor
+            ?? StaticNetworkConnectivityMonitor(status: .online)
         super.init()
+        let initialConnectivity = self.connectivityMonitor.status
+        lifecycleController.setOffline(initialConnectivity.isOffline)
+        isNetworkOffline = initialConnectivity.isOffline
+        connectivityObservation = self.connectivityMonitor.statusPublisher
+            .dropFirst()
+            .sink { [weak self] status in
+                self?.handleConnectivityStatusChange(status)
+            }
         footprintReaderBox = { [weak self] in
             self?.totalWebContentFootprintBytes()
         }
@@ -718,6 +816,12 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         slot.bridgeGeneration = generation
         webView.navigationDelegate = self
         webView.uiDelegate = self
+        if let dropWebView = webView as? ExternalDropActivatingWebView {
+            dropWebView.onReloadRequested = { [weak self, weak webView] in
+                guard let self, let webView, self.isCurrent(webView) else { return false }
+                return self.interceptOfflineReloadIfNeeded()
+            }
+        }
         slot.urlObservation = webView.observe(\.url, options: [.new]) { [weak self] webView, _ in
             MainActor.assumeIsolated {
                 self?.browserLoginRouteDidChange(to: webView.url)
@@ -828,6 +932,10 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     /// falling back to a full `WKWebView.load(URLRequest)`.
     static let spaNavigationTimeout: TimeInterval = 0.35
 
+    /// Longer SPA timeout while offline because IndexedDB-backed page reads can
+    /// take slightly longer than warm in-memory transitions.
+    static let defaultOfflineSPANavigationTimeout: TimeInterval = 1.2
+
     /// Default bounded number of live `WKWebView` instances kept warm in the
     /// hot LRU pool for top pinned pages.
     static let defaultHotWebViewPoolCapacity = PageWorkingSetPolicy.defaultHotWebViewPoolLimit
@@ -937,6 +1045,8 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         }
 
         cancelPendingSPANavigation(outcome: .cancelled)
+        offlineReloadConfirmationPending = false
+        captureActivePageSnapshotIfReady()
 
         // Check for a hot LRU pool hit before disturbing the outgoing view.
         if let targetSlot = hotPoolSlot(for: page.pageID),
@@ -967,6 +1077,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
             pageStateRestoration.prepareActivation(of: page, restoration: restoration)
             activateSlot(targetSlot)
             clearColdWakeSnapshot()
+            offlineSnapshot = nil
             let targetState: NotionWebSessionState =
                 targetSlot.sessionState == .active ? .active : .loading
             if panelIsVisible {
@@ -1031,6 +1142,18 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     }
 
     func reloadPinnedPage(_ page: NotionPageReference) {
+        reloadPinnedPage(page, force: false)
+    }
+
+    func reloadPinnedPage(_ page: NotionPageReference, force: Bool) {
+        if !force,
+           activeCustomURL == nil,
+           activePage?.pageID == page.pageID,
+           interceptOfflineReloadIfNeeded()
+        {
+            return
+        }
+        offlineReloadConfirmationPending = false
         cancelPendingSPANavigation(outcome: .cancelled)
         reusableForSPANavigation = false
         browserLogin.cancel()
@@ -1056,6 +1179,9 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
 
     func activate(customURL: CustomPinnedURL) {
         isCreatingNewPage = false
+        offlineReloadConfirmationPending = false
+        offlineSnapshot = nil
+        captureActivePageSnapshotIfReady()
         cancelPendingSPANavigation(outcome: .cancelled)
         reusableForSPANavigation = false
         browserLogin.cancel()
@@ -1085,6 +1211,17 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     }
 
     func reloadCustomPinnedURL(_ url: CustomPinnedURL) {
+        reloadCustomPinnedURL(url, force: false)
+    }
+
+    func reloadCustomPinnedURL(_ url: CustomPinnedURL, force: Bool) {
+        if !force,
+           activeCustomURL?.id == url.id,
+           interceptOfflineReloadIfNeeded()
+        {
+            return
+        }
+        offlineReloadConfirmationPending = false
         cancelPendingSPANavigation(outcome: .cancelled)
         reusableForSPANavigation = false
         browserLogin.cancel()
@@ -1120,6 +1257,9 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
            let webView
         {
             reloadAfterRendererTermination(webView, target: target)
+        } else if pendingReconnectReload, !isNetworkOffline {
+            pendingReconnectReload = false
+            reloadAfterReconnect()
         } else if resumeCommand == .loadActivePage, let activeCustomURL {
             load(activeCustomURL.canonicalURL, pageID: activeCustomURL.id)
         } else if resumeCommand == .loadActivePage, let activePage {
@@ -1193,7 +1333,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     /// example after launch or on stash-handle hover/pull intent) so the first
     /// reveal does not pay cold-boot latency.
     func prewarmIfEvicted() {
-        guard !panelIsVisible, webView == nil else { return }
+        guard !panelIsVisible, webView == nil, !isNetworkOffline else { return }
         if let activeCustomURL {
             load(activeCustomURL.canonicalURL, pageID: activeCustomURL.id)
             suspendWebViewIfNeeded()
@@ -1276,6 +1416,9 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     ) {
         cancelPendingSPANavigation(outcome: .cancelled)
         reusableForSPANavigation = false
+        offlineSnapshot = nil
+        offlineReloadConfirmationPending = false
+        pendingReconnectReload = false
         invalidateEditorSelection()
         pageStateRestoration.recordLoad(
             url: url,
@@ -1305,10 +1448,21 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         }
         beginNavigationRequestMeasurement()
         applyStoredZoom(to: webView)
-        loadRequest(webView, URLRequest(url: url))
+        loadRequest(webView, makeURLRequest(for: url))
+    }
+
+    private func makeURLRequest(for url: URL) -> URLRequest {
+        if isNetworkOffline {
+            return URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
+        }
+        return URLRequest(url: url)
     }
 
     func createNewPage() {
+        if isNetworkOffline, let onOfflineNewPageRequested {
+            onOfflineNewPageRequested()
+            return
+        }
         guard !isCreatingNewPage else { return }
         cancelPendingSPANavigation(outcome: .cancelled)
         reusableForSPANavigation = false
@@ -1351,9 +1505,13 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         }
     }
 
-    func reload() {
+    func reload(force: Bool = false) {
+        if !force, interceptOfflineReloadIfNeeded() {
+            return
+        }
+        offlineReloadConfirmationPending = false
         if let activeCustomURL {
-            reloadCustomPinnedURL(activeCustomURL)
+            reloadCustomPinnedURL(activeCustomURL, force: true)
             return
         }
         guard let activePage else {
@@ -1376,6 +1534,94 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
             beginNavigationRequestMeasurement()
             webView.reload()
         } else {
+            restoreOrLoad(page: activePage)
+        }
+    }
+
+    func confirmOfflineReload() {
+        offlineReloadConfirmationPending = false
+        if let activeCustomURL {
+            reloadCustomPinnedURL(activeCustomURL, force: true)
+        } else if let activePage {
+            reloadPinnedPage(activePage, force: true)
+        }
+    }
+
+    func dismissOfflineReloadConfirmation() {
+        offlineReloadConfirmationPending = false
+    }
+
+    /// Prevents an accidental reload from wiping a live, loaded page (and any
+    /// unsynced edits) while the laptop is offline. Returns `true` if the reload
+    /// was intercepted and the user should be asked before proceeding.
+    private func interceptOfflineReloadIfNeeded() -> Bool {
+        guard isNetworkOffline,
+              state == .active,
+              webView != nil,
+              webContentRecoveryState == .ready
+        else {
+            return false
+        }
+        offlineReloadConfirmationPending = true
+        return true
+    }
+
+    func handlePageConnectivity(
+        _ connectivityState: NotionPageConnectivityState,
+        from webView: WKWebView?,
+        generation: UInt
+    ) {
+        guard let webView, isCurrent(webView, generation: generation) else {
+            return
+        }
+        pageReportedOffline = connectivityState == .offline
+        syncEffectiveOfflineState()
+    }
+
+    private func handleConnectivityStatusChange(_ status: NetworkConnectivityStatus) {
+        lifecycleController.setOffline(status.isOffline)
+        if status == .online {
+            pageReportedOffline = false
+            offlineReloadConfirmationPending = false
+            retireOfflineInactiveSlots()
+            let effectiveState = state == .suspended
+                ? (activeSlot?.sessionState ?? state)
+                : state
+            if effectiveState == .offline {
+                if panelIsVisible {
+                    pendingReconnectReload = false
+                    reloadAfterReconnect()
+                } else {
+                    pendingReconnectReload = true
+                }
+            }
+        }
+        syncEffectiveOfflineState()
+    }
+
+    private func syncEffectiveOfflineState() {
+        let offline = connectivityMonitor.status.isOffline || pageReportedOffline
+        if isNetworkOffline != offline {
+            isNetworkOffline = offline
+        }
+        if !offline {
+            offlineReloadConfirmationPending = false
+        }
+    }
+
+    private func retireOfflineInactiveSlots() {
+        let offlineInactive = pooledSlots.filter {
+            $0 !== activeSlot && $0.sessionState == .offline
+        }
+        for slot in offlineInactive {
+            retireSlot(slot)
+        }
+    }
+
+    private func reloadAfterReconnect() {
+        if let activeCustomURL {
+            load(activeCustomURL.canonicalURL, pageID: activeCustomURL.id)
+        } else if let activePage {
             restoreOrLoad(page: activePage)
         }
     }
@@ -1694,7 +1940,8 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
               activeSlot.webView === webView,
               loadedPageID == outgoingPage.pageID,
               webContentRecoveryState == .ready,
-              isHotPoolEligible(pageID: outgoingPage.pageID)
+              (isHotPoolEligible(pageID: outgoingPage.pageID)
+                || (isNetworkOffline && hotWebViewPoolCapacity > 1))
         else {
             return false
         }
@@ -1831,6 +2078,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         slot.titleObservation?.invalidate()
         slot.titleObservation = nil
         slot.scriptMessageCoordinator.remove(from: webView.configuration.userContentController)
+        (webView as? ExternalDropActivatingWebView)?.onReloadRequested = nil
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
         stopLoading(webView)
@@ -2077,7 +2325,10 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         slot.sessionState = .loading
         spaSwitchToken = performanceSignposter?.begin(.spaPageSwitch)
 
-        let timeout = scheduleSPANavigationTimeout(spaNavigationTimeout) { [weak self] in
+        let activeSPATimeout = isNetworkOffline
+            ? offlineSPANavigationTimeout
+            : spaNavigationTimeout
+        let timeout = scheduleSPANavigationTimeout(activeSPATimeout) { [weak self] in
             self?.fallbackFromPendingSPANavigation(requestID: requestID)
         }
         pendingSPANavigation = PendingSPANavigation(
@@ -2389,6 +2640,9 @@ extension NotionWebSession: WKNavigationDelegate {
         } else {
             scheduleColdWakeSnapshotFallbackIfNeeded()
         }
+        offlineSnapshot = nil
+        offlineReloadConfirmationPending = false
+        pendingReconnectReload = false
         publishNavigationState(.active)
         if restorationToken != nil {
             performanceSignposter?.end(restorationToken, outcome: .success)
@@ -2538,7 +2792,8 @@ extension NotionWebSession: WKNavigationDelegate {
             invalidateEditorSelectionAndSuspendIfHidden()
             return
         }
-        if fallBackFromFailedDurableRestoration() {
+        let failureState = navigationFailureState(for: error)
+        if failureState != .offline, fallBackFromFailedDurableRestoration() {
             return
         }
         markWebContentRecoveryFailedIfNeeded()
@@ -2546,8 +2801,9 @@ extension NotionWebSession: WKNavigationDelegate {
         browserLogin.restorationFailed()
         revealTopControls()
         invalidateEditorSelection()
+        updateOfflineSnapshotForFailure(failureState)
         clearColdWakeSnapshot()
-        publishNavigationState(navigationFailureState(for: error))
+        publishNavigationState(failureState)
         recordDeveloperNavigationFailure(error)
         finishNavigationRequestMeasurement(outcome: .failure)
         finishUsefulContentMeasurements(outcome: .failure)
@@ -2571,7 +2827,8 @@ extension NotionWebSession: WKNavigationDelegate {
             invalidateEditorSelectionAndSuspendIfHidden()
             return
         }
-        if fallBackFromFailedDurableRestoration() {
+        let failureState = navigationFailureState(for: error)
+        if failureState != .offline, fallBackFromFailedDurableRestoration() {
             return
         }
         markWebContentRecoveryFailedIfNeeded()
@@ -2579,8 +2836,9 @@ extension NotionWebSession: WKNavigationDelegate {
         browserLogin.restorationFailed()
         revealTopControls()
         invalidateEditorSelection()
+        updateOfflineSnapshotForFailure(failureState)
         clearColdWakeSnapshot()
-        publishNavigationState(navigationFailureState(for: error))
+        publishNavigationState(failureState)
         recordDeveloperNavigationFailure(error)
         finishNavigationRequestMeasurement(outcome: .failure)
         finishUsefulContentMeasurements(outcome: .failure)
@@ -2590,6 +2848,22 @@ extension NotionWebSession: WKNavigationDelegate {
         restorationToken = nil
         if !panelIsVisible {
             suspendWebViewIfNeeded()
+        }
+    }
+
+    private func updateOfflineSnapshotForFailure(_ failureState: NotionWebSessionState) {
+        guard failureState == .offline else {
+            offlineSnapshot = nil
+            return
+        }
+        if let targetID = activeCustomURL?.id ?? activePage?.pageID,
+           let stored = snapshotStore.snapshot(for: targetID)
+        {
+            offlineSnapshot = stored
+        } else if let coldWakeSnapshotImage {
+            offlineSnapshot = PageBitmapSnapshot(image: coldWakeSnapshotImage, capturedAt: nil)
+        } else {
+            offlineSnapshot = nil
         }
     }
 
