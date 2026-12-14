@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+
+- Anonymous usage data, so we can see which features get used and how often
+  Perch crashes. It counts launches, showing and hiding the panel, settings
+  being turned on or off, and crashes, with a random ID that isn't tied to you
+  or your Notion account. It never includes page titles, URLs, or page content.
+  It is on by default and can be turned off in Settings → Privacy → Share
+  anonymous usage data, which also deletes the ID. See the
+  [privacy policy](docs/PRIVACY.md).
+
 ### Security
 
 - The sign-in popup's title now names the host it is showing (for example

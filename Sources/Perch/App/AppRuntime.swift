@@ -56,6 +56,8 @@ final class AppRuntime: ObservableObject, ApplicationURLHandling {
     var onStashedLaunchRestored: (@MainActor () -> Void)?
     var onWorkingSetSnapshot: (@MainActor (PageWorkingSetSnapshot) -> Void)?
     var onPageVisitPersisted: (@MainActor () -> Void)?
+    /// Called whenever the panel's presentation state may have changed.
+    var onPanelPresentationChange: (@MainActor (PiPPresentationState) -> Void)?
     var restorePinnedPageTask: Task<Void, Never>?
     var persistPinnedPageTask: Task<Void, Never>?
     /// Saves a renamed page once the renaming stops. See `refreshActivePageInPlace(_:)`.
@@ -160,6 +162,7 @@ final class AppRuntime: ObservableObject, ApplicationURLHandling {
             guard let self else { return }
             refreshStatusItemGlyph()
             persistPanelStashState()
+            onPanelPresentationChange?(pipPresentationState)
             if pipPresentationState == .stashed, !isRestoringReturnTargetOnStash {
                 peekFocusRestorer.clearReturnTarget()
             }
