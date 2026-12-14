@@ -28,6 +28,12 @@ protocol PiPPanelWindow: AnyObject {
         restoring restoreFrame: CGRect,
         completion: @escaping @MainActor () -> Void
     )
+    /// Hides the panel where it is, without moving it toward a screen edge.
+    /// Used when the stash handle is turned off, so there is no edge to go to.
+    func dismissInPlace(
+        restoring restoreFrame: CGRect,
+        completion: @escaping @MainActor () -> Void
+    )
     func cancelPendingStashDismissal()
     func restoreFromExpandedState()
     func setFrame(_ frame: CGRect, display: Bool)
@@ -90,6 +96,15 @@ extension PiPPanelWindow {
 extension PiPPanelWindow {
     func dismissForStash(
         toward placement: PanelStashPlacement,
+        restoring restoreFrame: CGRect,
+        completion: @escaping @MainActor () -> Void
+    ) {
+        setFrame(restoreFrame, display: false)
+        orderOut()
+        completion()
+    }
+
+    func dismissInPlace(
         restoring restoreFrame: CGRect,
         completion: @escaping @MainActor () -> Void
     ) {
@@ -201,6 +216,26 @@ enum PanelStashTransition {
 
     static func timingFunction() -> CAMediaTimingFunction {
         CAMediaTimingFunction(controlPoints: 0.65, 0, 0.35, 1)
+    }
+
+    /// With no stash handle, the panel fades out where it is: short enough to
+    /// feel like it simply disappears, long enough not to look like a glitch.
+    static let inPlaceDismissDuration = MotionTokens.Duration.quick
+    private static let inPlaceDismissScale: CGFloat = 0.97
+
+    static func inPlaceDismissTargetFrame(from frame: CGRect) -> CGRect {
+        let width = frame.width * inPlaceDismissScale
+        let height = frame.height * inPlaceDismissScale
+        return CGRect(
+            x: frame.midX - width / 2,
+            y: frame.midY - height / 2,
+            width: width,
+            height: height
+        )
+    }
+
+    static func inPlaceDismissTimingFunction() -> CAMediaTimingFunction {
+        CAMediaTimingFunction(name: .easeIn)
     }
 }
 

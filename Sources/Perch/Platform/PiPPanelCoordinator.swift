@@ -693,13 +693,25 @@ final class PiPPanelCoordinator: PiPPanelCoordinating, PanelSizing, PanelPositio
             entrance: .coordinated
         )
         isStashDismissalActive = true
-        panel.dismissForStash(toward: placement, restoring: restoreFrame) { [weak self] in
+        let didDismiss: @MainActor () -> Void = { [weak self] in
             guard let self else { return }
             restoreCommittedPanelFrame()
             isStashDismissalActive = false
             notifyPanelDidHide()
         }
-        logger.notice("Panel stashed to screen edge")
+        // With the handle off there is nothing at the edge to slide toward,
+        // so the panel just disappears where it is.
+        if isStashHandleHidden {
+            panel.dismissInPlace(restoring: restoreFrame, completion: didDismiss)
+            logger.notice("Panel hidden in place (stash handle off)")
+        } else {
+            panel.dismissForStash(
+                toward: placement,
+                restoring: restoreFrame,
+                completion: didDismiss
+            )
+            logger.notice("Panel stashed to screen edge")
+        }
         return true
     }
 

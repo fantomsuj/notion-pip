@@ -553,6 +553,51 @@ final class KeyCapablePiPPanel: NSPanel, PiPPanelWindow {
         }
     }
 
+    func dismissInPlace(
+        restoring restoreFrame: CGRect,
+        completion: @escaping @MainActor () -> Void
+    ) {
+        cancelFrameAnimation()
+        cancelSpaceTransition()
+        stashAnimationGeneration &+= 1
+        let generation = stashAnimationGeneration
+        pendingStashOriginalFrame = restoreFrame
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            pendingStashOriginalFrame = nil
+            orderOut()
+            setFrame(restoreFrame, display: false)
+            unfreezeContent()
+            completion()
+            return
+        }
+
+        if !isContentFrozen {
+            freezeContent(forFrame: frame)
+        }
+        let targetFrame = PanelStashTransition.inPlaceDismissTargetFrame(from: frame)
+        let targetTransform = Self.stashLayerTransform(from: frame, to: targetFrame)
+        animateStashLayer(
+            toTransform: targetTransform,
+            opacity: 0,
+            duration: PanelStashTransition.inPlaceDismissDuration,
+            timingFunction: PanelStashTransition.inPlaceDismissTimingFunction()
+        ) { [weak self] in
+            guard let self else { return }
+            guard self.stashAnimationGeneration == generation else {
+                return
+            }
+            self.pendingStashOriginalFrame = nil
+            self.orderOut(nil)
+            self.resetStashLayerAppearance()
+            if self.frame != restoreFrame {
+                self.setFrame(restoreFrame, display: false)
+            }
+            self.unfreezeContent()
+            self.alphaValue = 1
+            completion()
+        }
+    }
+
     private func stashAnimationLayer() -> CALayer? {
         guard let view = contentView?.superview ?? contentView else { return nil }
         view.wantsLayer = true

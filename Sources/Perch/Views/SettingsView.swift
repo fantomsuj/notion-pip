@@ -61,7 +61,7 @@ struct SettingsView: View {
                     .foregroundStyle(DesignTokens.Colors.secondaryText)
 
                     Toggle(
-                        "Show stash icon",
+                        "Show stash handle at screen edge",
                         isOn: Binding(
                             get: { !runtime.stashHandleHidden },
                             set: { isVisible in
@@ -70,7 +70,7 @@ struct SettingsView: View {
                         )
                     )
                     Text(
-                        "When off, Perch stays hidden while stashed instead of showing an icon at the screen edge. Use the global shortcut to bring it back."
+                        "When off, Perch simply appears and disappears where it is instead of tucking into a handle at the screen edge. Use the global shortcut or the menu bar to bring it back."
                     )
                     .font(.caption)
                     .foregroundStyle(DesignTokens.Colors.secondaryText)

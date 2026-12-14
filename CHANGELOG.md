@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed
+
+- With "Show stash handle at screen edge" turned off in Settings, hiding Perch
+  now fades the panel out where it is instead of sliding it toward a screen
+  edge that has no handle. It still comes back instantly with the global
+  shortcut. The setting was renamed from "Show stash icon".
+
 ## 0.1.5 - 2026-12-01
 
 0.1.4 was never published as a release, so this is the first download and
