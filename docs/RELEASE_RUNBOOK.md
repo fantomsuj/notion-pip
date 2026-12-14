@@ -21,6 +21,9 @@ full certificate, secret, and signing detail. Run this alongside
 - The `https://pinapage.com/appcast.xml` redirect points at the latest GitHub
   release `appcast.xml` asset. See
   [Appcast redirect setup](DISTRIBUTION.md#appcast-redirect-setup).
+- `Support/Analytics.env` contains the current PostHog project key, so the
+  release reports to the Perch project. See
+  [Analytics key](DISTRIBUTION.md#analytics-key).
 
 ## Every release
 
