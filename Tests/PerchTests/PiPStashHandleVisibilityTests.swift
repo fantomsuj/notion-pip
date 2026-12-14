@@ -46,6 +46,52 @@ final class PiPStashHandleVisibilityTests: XCTestCase {
         XCTAssertTrue(harness.handle.isVisible)
     }
 
+    func testHiddenSettingDismissesPanelInPlaceInsteadOfTowardEdge() throws {
+        let harness = try makeVisibleHarness()
+        let restoreFrame = harness.panel.frame
+
+        harness.coordinator.setStashHandleHidden(true)
+        XCTAssertTrue(
+            harness.coordinator.stash(
+                visibleFrames: [CGRect(x: 0, y: 0, width: 1_000, height: 800)]
+            )
+        )
+
+        XCTAssertEqual(harness.panel.inPlaceDismissCount, 1)
+        XCTAssertEqual(harness.panel.edgeDismissCount, 0)
+        XCTAssertEqual(harness.panel.frame, restoreFrame)
+        XCTAssertEqual(harness.coordinator.presentationState, .stashed)
+    }
+
+    func testVisibleHandleStillStashesTowardEdge() throws {
+        let harness = try makeVisibleHarness()
+
+        XCTAssertTrue(
+            harness.coordinator.stash(
+                visibleFrames: [CGRect(x: 0, y: 0, width: 1_000, height: 800)]
+            )
+        )
+
+        XCTAssertEqual(harness.panel.edgeDismissCount, 1)
+        XCTAssertEqual(harness.panel.inPlaceDismissCount, 0)
+    }
+
+    func testHiddenSettingShowsPanelAgainAfterInPlaceDismiss() throws {
+        let harness = try makeVisibleHarness()
+        harness.coordinator.setStashHandleHidden(true)
+        XCTAssertTrue(
+            harness.coordinator.stash(
+                visibleFrames: [CGRect(x: 0, y: 0, width: 1_000, height: 800)]
+            )
+        )
+        XCTAssertFalse(harness.panel.isVisible)
+
+        XCTAssertTrue(harness.coordinator.stashOrRestoreCurrentPage())
+
+        XCTAssertTrue(harness.panel.isVisible)
+        XCTAssertFalse(harness.handle.isVisible)
+    }
+
     private func makeVisibleHarness() throws -> StashVisibilityHarness {
         let page = try NotionPageReference(
             validating: XCTUnwrap(
@@ -89,6 +135,8 @@ private final class StashVisibilityPanelWindow: PiPPanelWindow {
     var isExpanded = false
     var isTrackpadMoveActive = false
     var onClose: (@MainActor () -> Void)?
+    private(set) var edgeDismissCount = 0
+    private(set) var inPlaceDismissCount = 0
 
     init(frame: CGRect = .zero) {
         self.frame = frame
@@ -113,6 +161,17 @@ private final class StashVisibilityPanelWindow: PiPPanelWindow {
         restoring restoreFrame: CGRect,
         completion: @escaping @MainActor () -> Void
     ) {
+        edgeDismissCount += 1
+        setFrame(restoreFrame, display: false)
+        orderOut()
+        completion()
+    }
+
+    func dismissInPlace(
+        restoring restoreFrame: CGRect,
+        completion: @escaping @MainActor () -> Void
+    ) {
+        inPlaceDismissCount += 1
         setFrame(restoreFrame, display: false)
         orderOut()
         completion()
