@@ -226,7 +226,7 @@ if [[ "$(head -n 1 "$PLIST_LOG")" != "true" ]]; then
     echo "expected the release bundle to prohibit multiple app instances" >&2
     exit 1
 fi
-if [[ "$(sed -n '2p' "$PLIST_LOG")" != "Copyright © 2026 Sujay Jayakar" ]]; then
+if [[ "$(sed -n '2p' "$PLIST_LOG")" != "Copyright © 2026 Sujay Kolpuru" ]]; then
     echo "expected the release bundle to include product ownership metadata" >&2
     exit 1
 fi

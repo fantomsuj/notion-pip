@@ -7,12 +7,12 @@ final class AppMetadataTests: XCTestCase {
             "CFBundleShortVersionString": "0.1.0",
             "CFBundleVersion": "42",
             "LSMinimumSystemVersion": "14.0",
-            "NSHumanReadableCopyright": "Copyright © 2026 Sujay Jayakar"
+            "NSHumanReadableCopyright": "Copyright © 2026 Sujay Kolpuru"
         ])
 
         XCTAssertEqual(metadata.versionAndBuild, "0.1.0 (42)")
         XCTAssertEqual(metadata.minimumSystemVersion, "14.0")
-        XCTAssertEqual(metadata.copyright, "Copyright © 2026 Sujay Jayakar")
+        XCTAssertEqual(metadata.copyright, "Copyright © 2026 Sujay Kolpuru")
     }
 
     func testUsesCalmFallbacksWhenBundleInformationIsUnavailable() {

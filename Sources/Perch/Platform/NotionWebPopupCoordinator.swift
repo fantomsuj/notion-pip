@@ -16,6 +16,9 @@ protocol NotionWebPopupWindowing: AnyObject {
     var onClose: (@MainActor () -> Void)? { get set }
     func present(webView: WKWebView)
     func close()
+    /// Shows where the popup currently is, so a page can't pass itself off
+    /// as Notion's sign-in in a window that has no address bar.
+    func showLocationTitle(_ title: String)
 }
 
 @MainActor
@@ -62,6 +65,20 @@ final class NotionWebPopupCoordinator: NSObject, NotionWebPopupCoordinating {
         popup = Popup(window: window, webView: webView)
         window.present(webView: webView)
         return webView
+    }
+
+    /// Window title for the popup's committed URL. The popup has no address
+    /// bar, so the title always names the host the user is actually on.
+    static func locationTitle(for url: URL?) -> String {
+        guard let host = url?.host?.lowercased(), !host.isEmpty else {
+            return "Sign in"
+        }
+        return "Sign in · \(host)"
+    }
+
+    func showLocation(_ url: URL?, in webView: WKWebView) {
+        guard let popup, popup.webView === webView else { return }
+        popup.window.showLocationTitle(Self.locationTitle(for: url))
     }
 
     func close() {
@@ -128,6 +145,10 @@ extension NotionWebPopupCoordinator: WKNavigationDelegate {
         guard popup?.webView === webView else { return .cancel }
         return navigationPolicy(for: navigationAction.request.url)
     }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        showLocation(webView.url, in: webView)
+    }
 }
 
 extension NotionWebPopupCoordinator: WKUIDelegate {
@@ -157,8 +178,12 @@ private final class NotionLoginPopupWindow: NSWindow, NotionWebPopupWindowing {
             backing: .buffered,
             defer: false
         )
-        title = "Sign in to Notion"
+        title = NotionWebPopupCoordinator.locationTitle(for: nil)
         isReleasedWhenClosed = false
+    }
+
+    func showLocationTitle(_ title: String) {
+        self.title = title
     }
 
     func present(webView: WKWebView) {

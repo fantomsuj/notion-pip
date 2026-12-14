@@ -145,11 +145,45 @@ final class NotionWebPopupCoordinatorTests: XCTestCase {
     }
 }
 
+extension NotionWebPopupCoordinatorTests {
+    @MainActor
+    func testLocationTitleNamesTheCommittedHostInsteadOfNotion() throws {
+        XCTAssertEqual(NotionWebPopupCoordinator.locationTitle(for: nil), "Sign in")
+        XCTAssertEqual(
+            NotionWebPopupCoordinator.locationTitle(
+                for: try XCTUnwrap(URL(string: "https://Accounts.Google.com/signin"))
+            ),
+            "Sign in · accounts.google.com"
+        )
+        XCTAssertEqual(
+            NotionWebPopupCoordinator.locationTitle(
+                for: try XCTUnwrap(URL(string: "https://notion-login.example/fake"))
+            ),
+            "Sign in · notion-login.example"
+        )
+    }
+
+    @MainActor
+    func testShowLocationUpdatesOnlyTheCurrentPopupWindow() throws {
+        let window = PopupWindowSpy()
+        let coordinator = NotionWebPopupCoordinator(makeWindow: { window })
+        let popup = coordinator.present(using: WKWebViewConfiguration())
+        let stranger = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let url = try XCTUnwrap(URL(string: "https://login.example.com/saml"))
+
+        coordinator.showLocation(url, in: stranger)
+        coordinator.showLocation(url, in: popup)
+
+        XCTAssertEqual(window.locationTitles, ["Sign in · login.example.com"])
+    }
+}
+
 @MainActor
 private final class PopupWindowSpy: NotionWebPopupWindowing {
     var onClose: (@MainActor () -> Void)?
     private(set) weak var presentedWebView: WKWebView?
     private(set) var closeCallCount = 0
+    private(set) var locationTitles: [String] = []
 
     func present(webView: WKWebView) {
         presentedWebView = webView
@@ -157,6 +191,10 @@ private final class PopupWindowSpy: NotionWebPopupWindowing {
 
     func close() {
         closeCallCount += 1
+    }
+
+    func showLocationTitle(_ title: String) {
+        locationTitles.append(title)
     }
 
     func simulateUserClose() {

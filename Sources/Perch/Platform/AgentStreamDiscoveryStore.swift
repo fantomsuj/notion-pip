@@ -53,7 +53,15 @@ final class AgentStreamDiscoveryStore: Sendable {
             ".\(UUID().uuidString).agent-server.tmp"
         )
         do {
-            try data.write(to: temporaryURL, options: .atomic)
+            // Create the file owner-only from the start so the token is never
+            // readable under the default umask, even briefly.
+            guard fileManager.createFile(
+                atPath: temporaryURL.path,
+                contents: data,
+                attributes: [.posixPermissions: NSNumber(value: 0o600)]
+            ) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
             try fileManager.setAttributes(
                 [.posixPermissions: NSNumber(value: 0o600)],
                 ofItemAtPath: temporaryURL.path
