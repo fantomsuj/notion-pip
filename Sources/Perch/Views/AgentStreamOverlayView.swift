@@ -249,14 +249,26 @@ struct AgentStreamMarkdownOutput: View {
             return AttributedString(text)
         }
         do {
-            return try AttributedString(
+            let parsed = try AttributedString(
                 markdown: text,
                 options: AttributedString.MarkdownParsingOptions(
                     interpretedSyntax: .inlineOnlyPreservingWhitespace
                 )
             )
+            return Self.removingLinks(from: parsed)
         } catch {
             return AttributedString(text)
         }
+    }
+
+    /// Agent output is untrusted (it can echo prompt-injected text), so links
+    /// render as plain text: a click can't open `file://`, another app's URL
+    /// scheme, or a look-alike site. The words stay visible and selectable.
+    static func removingLinks(from text: AttributedString) -> AttributedString {
+        var text = text
+        for run in text.runs where run.link != nil {
+            text[run.range].link = nil
+        }
+        return text
     }
 }

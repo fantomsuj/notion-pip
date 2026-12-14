@@ -115,4 +115,19 @@ final class AgentStreamOverlayTests: XCTestCase {
         )
         XCTAssertFalse(view.text.isEmpty)
     }
+
+    func testMarkdownLinksRenderAsPlainTextWithoutLinkAttributes() throws {
+        let parsed = try AttributedString(
+            markdown: "Open [the report](file:///Applications/Calculator.app) or [this](https://example.com) now",
+            options: AttributedString.MarkdownParsingOptions(
+                interpretedSyntax: .inlineOnlyPreservingWhitespace
+            )
+        )
+        XCTAssertTrue(parsed.runs.contains { $0.link != nil })
+
+        let stripped = AgentStreamMarkdownOutput.removingLinks(from: parsed)
+
+        XCTAssertFalse(stripped.runs.contains { $0.link != nil })
+        XCTAssertEqual(String(stripped.characters), "Open the report or this now")
+    }
 }

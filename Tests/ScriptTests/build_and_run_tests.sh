@@ -180,7 +180,7 @@ if [[ "$(/usr/libexec/PlistBuddy -c 'Print :LSMultipleInstancesProhibited' \
 fi
 if [[ "$(/usr/libexec/PlistBuddy -c 'Print :NSHumanReadableCopyright' \
     "$FIXTURE_ROOT/dist/Perch.app/Contents/Info.plist" 2>/dev/null || true)" \
-    != "Copyright © 2026 Sujay Jayakar" ]]; then
+    != "Copyright © 2026 Sujay Kolpuru" ]]; then
     echo "expected the development bundle to include product ownership metadata" >&2
     exit 1
 fi

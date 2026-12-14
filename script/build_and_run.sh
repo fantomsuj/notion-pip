@@ -166,7 +166,7 @@ cat >"$INFO_PLIST" <<PLIST
     <key>LSUIElement</key>
     <true/>
     <key>NSHumanReadableCopyright</key>
-    <string>Copyright © 2026 Sujay Jayakar</string>
+    <string>Copyright © 2026 Sujay Kolpuru</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>SUEnableAutomaticChecks</key>
