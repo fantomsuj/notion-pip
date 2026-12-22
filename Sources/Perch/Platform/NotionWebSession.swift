@@ -201,6 +201,9 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     private let scheduleSPANavigationTimeout: NotionWebEvictionScheduler
     private let workingSetPolicy: PageWorkingSetPolicy
     private let hotWebViewPoolCapacity: Int
+    private let hiddenPoolTrimDelay: TimeInterval
+    private let scheduleHiddenPoolTrim: NotionWebEvictionScheduler
+    private var hiddenPoolTrimTimer: AnyCancellable?
     private var hotPoolEligiblePageIDs: Set<String> = []
     private var activeSlot: WebViewSlot?
     private var pooledSlots: [WebViewSlot] = []
@@ -513,6 +516,9 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         scheduleSPANavigationTimeout: @escaping NotionWebEvictionScheduler =
             NotionWebSession.scheduleOnMainActor(after:action:),
         hotWebViewPoolCapacity: Int = NotionWebSession.defaultHotWebViewPoolCapacity,
+        hiddenPoolTrimDelay: TimeInterval = NotionWebSession.hiddenPoolTrimDelay,
+        scheduleHiddenPoolTrim: @escaping NotionWebEvictionScheduler =
+            NotionWebSession.scheduleOnMainActor(after:action:),
         workingSetPolicy: PageWorkingSetPolicy = .standard
     ) {
         self.webView = nil
@@ -563,6 +569,8 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         self.scheduleSPANavigationTimeout = scheduleSPANavigationTimeout
         self.workingSetPolicy = workingSetPolicy
         self.hotWebViewPoolCapacity = max(1, hotWebViewPoolCapacity)
+        self.hiddenPoolTrimDelay = hiddenPoolTrimDelay
+        self.scheduleHiddenPoolTrim = scheduleHiddenPoolTrim
         super.init()
         footprintReaderBox = { [weak self] in
             self?.totalWebContentFootprintBytes()
@@ -716,14 +724,19 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
 
     /// Long-idle safety cap before a hidden panel gives its renderer back when
     /// memory pressure and RSS thresholds have not already triggered eviction.
-    static let hiddenIdleEvictionDelay: TimeInterval = 4 * 60 * 60
+    static let hiddenIdleEvictionDelay: TimeInterval = 60 * 60
 
     /// How often a hidden panel checks its `WebContent` physical memory footprint.
     static let hiddenMemoryCheckInterval: TimeInterval = 15 * 60
 
     /// Physical footprint ceiling above which a stashed `WebContent` process is
     /// evicted on the next periodic check.
-    static let hiddenMemoryHighWaterBytes: UInt64 = 900 * 1024 * 1024
+    static let hiddenMemoryHighWaterBytes: UInt64 = 500 * 1024 * 1024
+
+    /// How long a stashed panel keeps its inactive hot-pool pages before giving
+    /// their `WebContent` processes back. Only the active page stays warm after
+    /// this; a quick stash-and-reveal within the delay keeps the whole pool.
+    static let hiddenPoolTrimDelay: TimeInterval = 60
 
     /// Maximum time a cold-wake snapshot remains visible after `didFinish` on a
     /// Notion page if the useful-content DOM probe has not reported yet.
@@ -1014,6 +1027,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
             ? warmResumeSignposter?.begin(.hiddenPanelWarmResume)
             : nil
         captureTimeout = nil
+        hiddenPoolTrimTimer = nil
         selectionCaptureGeneration &+= 1
         let resumeCommand = lifecycleController.panelDidShow(
             hasWebView: webView != nil,
@@ -1092,6 +1106,22 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         clearColdWakeSnapshot()
         lifecycleController.panelDidHide()
         captureSelectionAndSuspendIfNeeded()
+        scheduleHiddenPoolTrimIfNeeded()
+    }
+
+    /// A stashed panel only needs its active page warm. The inactive hot-pool
+    /// pages each hold a full `WebContent` process, so give them back shortly
+    /// after the stash unless the panel is revealed again first.
+    private func scheduleHiddenPoolTrimIfNeeded() {
+        hiddenPoolTrimTimer = nil
+        guard !inactiveSlotsInLRUOrder().isEmpty else { return }
+        let generation = attachmentGeneration
+        hiddenPoolTrimTimer = scheduleHiddenPoolTrim(hiddenPoolTrimDelay) { [weak self] in
+            guard let self, !self.panelIsVisible,
+                  self.attachmentGeneration == generation else { return }
+            self.hiddenPoolTrimTimer = nil
+            self.evictAllInactiveSlots()
+        }
     }
 
     /// Pre-warms an evicted `WKWebView` while the panel is still stashed (for
