@@ -1580,7 +1580,7 @@ final class NotionWebSessionTests: XCTestCase {
         session.panelDidHide()
 
         XCTAssertEqual(scheduledIntervals, [NotionWebSession.hiddenIdleEvictionDelay])
-        XCTAssertEqual(NotionWebSession.hiddenIdleEvictionDelay, 4 * 60 * 60)
+        XCTAssertEqual(NotionWebSession.hiddenIdleEvictionDelay, 60 * 60)
         XCTAssertTrue(session.webView === webView)
 
         try XCTUnwrap(scheduledActions.last)()
