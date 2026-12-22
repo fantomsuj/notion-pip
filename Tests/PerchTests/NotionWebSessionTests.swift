@@ -3415,6 +3415,103 @@ final class NotionWebSessionTests: XCTestCase {
         XCTAssertIdentical(session.webView, secondView)
     }
 
+    func testStashTrimsInactivePoolSlotsAfterDelayAndKeepsActivePage() throws {
+        var trims: [(TimeInterval, @MainActor () -> Void)] = []
+        let session = NotionWebSession(
+            loadRequest: { _, _ in },
+            webViewFactory: { MutableURLWebView() },
+            selectionEvaluator: { _, _, completion in
+                completion(.success(NSNull()))
+            },
+            hotWebViewPoolCapacity: 3,
+            hiddenPoolTrimDelay: 60,
+            scheduleHiddenPoolTrim: { delay, action in
+                trims.append((delay, action))
+                return AnyCancellable {}
+            }
+        )
+        let (firstView, secondView) = try loadTwoPooledPages(in: session)
+        XCTAssertEqual(session.webViewPoolCount, 2)
+
+        session.panelDidHide()
+        XCTAssertEqual(session.webViewPoolCount, 2, "Nothing is freed at the moment of the stash.")
+        XCTAssertEqual(trims.count, 1)
+        XCTAssertEqual(trims.first?.0, 60)
+
+        trims.last?.1()
+        XCTAssertEqual(session.webViewPoolCount, 1)
+        XCTAssertIdentical(session.webView, secondView)
+        XCTAssertNil(firstView.navigationDelegate)
+        XCTAssertEqual(session.state, .suspended)
+    }
+
+    func testRevealBeforeTrimDelayKeepsWholePool() throws {
+        var trims: [@MainActor () -> Void] = []
+        var cancelledTrims = 0
+        let session = NotionWebSession(
+            loadRequest: { _, _ in },
+            webViewFactory: { MutableURLWebView() },
+            selectionEvaluator: { _, _, completion in
+                completion(.success(NSNull()))
+            },
+            hotWebViewPoolCapacity: 3,
+            scheduleHiddenPoolTrim: { _, action in
+                trims.append(action)
+                return AnyCancellable { cancelledTrims += 1 }
+            }
+        )
+        _ = try loadTwoPooledPages(in: session)
+
+        session.panelDidHide()
+        session.panelDidShow()
+        XCTAssertEqual(cancelledTrims, 1)
+
+        // Even a callback that was already queued must not trim a visible panel.
+        trims.last?()
+        XCTAssertEqual(session.webViewPoolCount, 2)
+    }
+
+    func testStashWithoutInactivePoolSlotsSchedulesNoTrim() throws {
+        var trimCount = 0
+        let session = NotionWebSession(
+            loadRequest: { _, _ in },
+            webViewFactory: { MutableURLWebView() },
+            selectionEvaluator: { _, _, completion in
+                completion(.success(NSNull()))
+            },
+            hotWebViewPoolCapacity: 3,
+            scheduleHiddenPoolTrim: { _, _ in
+                trimCount += 1
+                return AnyCancellable {}
+            }
+        )
+        let first = try makePage(id: firstPageID, title: "First")
+        session.activate(page: first)
+        session.panelDidHide()
+        XCTAssertEqual(trimCount, 0)
+    }
+
+    private func loadTwoPooledPages(
+        in session: NotionWebSession
+    ) throws -> (MutableURLWebView, MutableURLWebView) {
+        let first = try makePage(id: firstPageID, title: "First")
+        let second = try makePage(id: secondPageID, title: "Second")
+        session.updateHotPoolPageIDs([first.pageID, second.pageID])
+
+        session.activate(page: first)
+        let firstView = try XCTUnwrap(session.webView as? MutableURLWebView)
+        firstView.publishURL(first.canonicalURL)
+        session.webView(firstView, didCommit: nil)
+        session.webView(firstView, didFinish: nil)
+
+        session.activate(page: second)
+        let secondView = try XCTUnwrap(session.webView as? MutableURLWebView)
+        secondView.publishURL(second.canonicalURL)
+        session.webView(secondView, didCommit: nil)
+        session.webView(secondView, didFinish: nil)
+        return (firstView, secondView)
+    }
+
     func testInactivePooledRendererTerminationRetiresOnlyThatSlot() throws {
         var loads: [(WKWebView, URL?)] = []
         let session = NotionWebSession(
