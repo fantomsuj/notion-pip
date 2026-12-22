@@ -1,6 +1,33 @@
 # Changelog
 
-## Unreleased
+## 0.1.6 - 2026-12-22
+
+0.1.5 was built but never published, so this is the first update since 0.1.2
+and also carries the 0.1.5 and 0.1.4 changes below.
+
+### Performance
+
+- Switching between pinned pages is much faster (often under 200 ms): Perch
+  routes inside Notion's own app and keeps a small pool of recently used pages
+  warm instead of reloading them.
+- No more blank frames or slow "cold" wakes when bringing Perch back.
+- Less repeat work while dragging, stashing, navigating, and while agent
+  output streams in; typing latency is lower.
+- Notion's telemetry requests are blocked and WebKit's disk cache is capped,
+  so Perch uses less network and disk.
+- Pages kept warm are freed a minute after you stash Perch, and hidden memory
+  limits are tighter, so Perch uses much less memory while it sits hidden.
+
+### Fixed
+
+- Page state (scroll position, open toggles) survives stashing; menu hover and
+  the update check work again.
+- Window ordering and a resize race that could leave the panel the wrong size.
+- Focus returns to where you were when Perch is stashed.
+- `notion://` links and database peek URLs open in Perch.
+- A missing keychain entitlement during Data Protection cleanup no longer
+  counts as an error.
+- The app's copyright line now names the right author.
 
 ### Added
 
@@ -23,10 +50,6 @@
   look-alike sites.
 - The agent discovery file is created owner-only (`0600`) from the start
   instead of being tightened after it is written.
-
-### Fixed
-
-- The app's copyright line now names the right author.
 
 ### Changed
 
