@@ -9,6 +9,7 @@ let package = Package(
     ],
     products: [
         .executable(name: "Perch", targets: ["Perch"]),
+        .executable(name: "Flip", targets: ["Flip"]),
     ],
     dependencies: [
         .package(
@@ -47,6 +48,15 @@ let package = Package(
             swiftSettings: [
                 .define("PERCH_DEVELOPER", .when(configuration: .debug)),
             ]
+        ),
+        .executableTarget(
+            name: "Flip",
+            path: "Sources/Flip"
+        ),
+        .testTarget(
+            name: "FlipTests",
+            dependencies: ["Flip"],
+            path: "Tests/FlipTests"
         ),
     ]
 )

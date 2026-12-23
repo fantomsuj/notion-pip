@@ -105,6 +105,13 @@ build. Release builds, including the notarized DMG, compile none of this:
 See [`docs/DEVELOPER_BUILD.md`](docs/DEVELOPER_BUILD.md) for how it works and
 the research behind it.
 
+An experimental sibling prototype, Flip, occupies another app's window with
+Notion. It is not part of Perch. See [`docs/FLIP.md`](docs/FLIP.md) and:
+
+```sh
+./script/build_and_run_flip.sh
+```
+
 Launch at Login must be exercised from the staged `dist/Perch.app`. Running
 the SwiftPM executable directly does not provide the signed app-bundle identity
 required by ServiceManagement. The local bundle is ad-hoc signed and is rebuilt
