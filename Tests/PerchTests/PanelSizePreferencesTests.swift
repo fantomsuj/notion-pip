@@ -215,29 +215,16 @@ final class PanelSizePreferencesTests: XCTestCase {
         }
     }
 
-    func testDefaultSelectionResolvesBuiltInAndCustomPresets() throws {
-        var preferences = PanelSizePreferences.default
-        let custom = try preferences.addCustomPreset(
-            name: "Review",
-            contentSize: PanelContentSize(width: 720, height: 900)
-        )
-
-        try preferences.setDefaultPreset(id: .horizontal)
-        XCTAssertEqual(preferences.defaultPresetID, .horizontal)
-        XCTAssertEqual(preferences.defaultPreset, .builtIn(.horizontal))
-
-        try preferences.setDefaultPreset(id: .custom(custom.id))
-        XCTAssertEqual(preferences.defaultPresetID, .custom(custom.id))
-        XCTAssertEqual(preferences.defaultPreset, .custom(custom))
-    }
-
     func testDeletingDefaultCustomPresetFallsBackToVertical() throws {
-        var preferences = PanelSizePreferences.default
-        let custom = try preferences.addCustomPreset(
+        let custom = try CustomPanelSizePreset(
+            id: UUID(),
             name: "Review",
             contentSize: PanelContentSize(width: 720, height: 900)
         )
-        try preferences.setDefaultPreset(id: .custom(custom.id))
+        var preferences = try PanelSizePreferences(
+            defaultPresetID: .custom(custom.id),
+            customPresets: [custom]
+        )
         preferences.setLastExplicitWorkingContentSize(
             try PanelContentSize(width: 800, height: 1_000)
         )
@@ -252,18 +239,16 @@ final class PanelSizePreferencesTests: XCTestCase {
     }
 
     func testUnknownPresetCannotBecomeDefault() {
-        var preferences = PanelSizePreferences.default
         let missingID = UUID()
 
         XCTAssertThrowsError(
-            try preferences.setDefaultPreset(id: .custom(missingID))
+            try PanelSizePreferences(defaultPresetID: .custom(missingID))
         ) {
             XCTAssertEqual(
                 $0 as? PanelSizePreferencesError,
                 .presetNotFound(.custom(missingID))
             )
         }
-        XCTAssertEqual(preferences.defaultPresetID, .vertical)
     }
 
     func testPresetIdentifiersUseStableCodableStrings() throws {

@@ -43,11 +43,11 @@ final class SchemaMigrationTests: XCTestCase {
         let workingSet = try await PageRepository(container: migratedContainer).workingSet()
 
         XCTAssertEqual(workingSet.activePage?.pageID, pageID)
-        XCTAssertEqual(workingSet.pinnedPages.map(\.pageID), [pageID])
+        XCTAssertEqual(try pinnedPageIDs(in: migratedContainer), [pageID])
         XCTAssertEqual(PerchSchemaV4.versionIdentifier, Schema.Version(4, 0, 0))
     }
 
-    func testV2PinnedPageBecomesV3ActivePageAndFirstFavorite() async throws {
+    func testV2PinnedPageBecomesV3ActivePage() async throws {
         let (directory, storeURL) = try makeStore(named: "V2-to-V4.store")
         defer { try? FileManager.default.removeItem(at: directory) }
         let schema = Schema(versionedSchema: PerchSchemaV2.self)
@@ -75,12 +75,12 @@ final class SchemaMigrationTests: XCTestCase {
         let workingSet = try await PageRepository(container: migratedContainer).workingSet()
 
         XCTAssertEqual(workingSet.activePage?.pageID, pageID)
-        XCTAssertEqual(workingSet.pinnedPages.map(\.pageID), [pageID])
+        XCTAssertEqual(try pinnedPageIDs(in: migratedContainer), [pageID])
         XCTAssertEqual(PerchSchemaV3.versionIdentifier, Schema.Version(3, 0, 0))
         XCTAssertEqual(PerchMigrationPlan.schemas.count, 5)
     }
 
-    func testV3PinsMigrateToV4WithNilRolesAndPreservedWorkingSetOrder() async throws {
+    func testV3PinsAndRecentsSurviveMigration() async throws {
         let (directory, storeURL) = try makeStore(named: "V3-to-V4.store")
         defer { try? FileManager.default.removeItem(at: directory) }
         let schema = Schema(versionedSchema: PerchSchemaV3.self)
@@ -124,8 +124,8 @@ final class SchemaMigrationTests: XCTestCase {
         let migratedContainer = try PerchPersistence.makeContainer(storeURL: storeURL)
         let workingSet = try await PageRepository(container: migratedContainer).workingSet()
 
-        XCTAssertEqual(workingSet.pinnedPages.map(\.pageID), [newerID, olderID])
-        XCTAssertEqual(workingSet.pinnedPages.map(\.role), [nil, nil])
+        XCTAssertEqual(workingSet.activePage?.pageID, newerID)
+        XCTAssertEqual(try pinnedPageIDs(in: migratedContainer), [olderID, newerID])
         XCTAssertEqual(workingSet.recentPages.map(\.pageID), [recentID])
         XCTAssertEqual(PerchSchemaV4.versionIdentifier, Schema.Version(4, 0, 0))
         XCTAssertEqual(PerchMigrationPlan.schemas.count, 5)
@@ -169,11 +169,18 @@ final class SchemaMigrationTests: XCTestCase {
         let migratedContainer = try PerchPersistence.makeContainer(storeURL: storeURL)
         let workingSet = try await PageRepository(container: migratedContainer).workingSet()
 
-        XCTAssertEqual(workingSet.pinnedPages.map(\.pageID), [pageID])
+        XCTAssertEqual(workingSet.activePage?.pageID, pageID)
+        XCTAssertEqual(try pinnedPageIDs(in: migratedContainer), [pageID])
         XCTAssertEqual(PerchSchemaV5.models.count, 4)
         XCTAssertFalse(PerchSchemaV5.models.contains { $0 == CaptureDraftModel.self })
         XCTAssertFalse(PerchSchemaV5.models.contains { $0 == CaptureRecordModel.self })
         XCTAssertFalse(PerchSchemaV5.models.contains { $0 == QuickCaptureSettingsModel.self })
+    }
+
+    private func pinnedPageIDs(in container: ModelContainer) throws -> [String] {
+        try ModelContext(container)
+            .fetch(FetchDescriptor<PinnedPageModel>(sortBy: [SortDescriptor(\.pinnedAt)]))
+            .map(\.stableID)
     }
 
     private func makeStore(named name: String) throws -> (URL, URL) {

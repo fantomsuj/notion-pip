@@ -40,45 +40,6 @@ private struct ChromePressButtonBody: View {
     }
 }
 
-struct CrossfadeSymbol: View {
-    let systemName: String
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        Image(systemName: systemName)
-            .transition(iconCrossfadeTransition)
-    }
-
-    private var iconCrossfadeTransition: AnyTransition {
-        .asymmetric(
-            insertion: .modifier(
-                active: IconCrossfadeModifier(isVisible: false, reducesMotion: reduceMotion),
-                identity: IconCrossfadeModifier(isVisible: true, reducesMotion: reduceMotion)
-            ),
-            removal: .modifier(
-                active: IconCrossfadeModifier(isVisible: false, reducesMotion: reduceMotion),
-                identity: IconCrossfadeModifier(isVisible: true, reducesMotion: reduceMotion)
-            )
-        )
-    }
-}
-
-private struct IconCrossfadeModifier: ViewModifier {
-    let isVisible: Bool
-    let reducesMotion: Bool
-
-    func body(content: Content) -> some View {
-        let frame = InteractionPolicy.iconCrossfadeFrame(
-            isVisible: isVisible,
-            reducesMotion: reducesMotion
-        )
-        content
-            .scaleEffect(frame.scale)
-            .opacity(frame.opacity)
-            .blur(radius: frame.blurRadius)
-    }
-}
-
 struct StaggeredEntrance: ViewModifier {
     let index: Int
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

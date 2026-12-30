@@ -8,7 +8,7 @@ final class RuntimeCustomPinnedURLTests: XCTestCase {
         let panel = RuntimePanelCoordinator()
         let runtime = makeRuntime(panel: panel)
         let notionPage = try makePage(id: firstPageID, title: "Roadmap")
-        runtime.pin(page: notionPage)
+        runtime.activate(page: notionPage, source: .typedURL)
         runtime.setCustomPinnedURLsEnabled(true)
         runtime.customPinnedURLInputState.text = "https://canvas.example.edu/courses/12"
 
@@ -27,7 +27,7 @@ final class RuntimeCustomPinnedURLTests: XCTestCase {
         let panel = RuntimePanelCoordinator()
         let runtime = makeRuntime(panel: panel)
         let notionPage = try makePage(id: firstPageID, title: "Roadmap")
-        runtime.pin(page: notionPage)
+        runtime.activate(page: notionPage, source: .typedURL)
         runtime.setCustomPinnedURLsEnabled(true)
         runtime.customPinnedURLInputState.text = "https://canvas.example.edu"
         XCTAssertTrue(runtime.addCustomPinnedURL())
@@ -44,7 +44,7 @@ final class RuntimeCustomPinnedURLTests: XCTestCase {
         let panel = RuntimePanelCoordinator()
         let runtime = makeRuntime(panel: panel)
         let notionPage = try makePage(id: firstPageID, title: "Roadmap")
-        runtime.pin(page: notionPage)
+        runtime.activate(page: notionPage, source: .typedURL)
         runtime.setCustomPinnedURLsEnabled(true)
         runtime.customPinnedURLInputState.text = "https://canvas.example.edu"
         XCTAssertTrue(runtime.addCustomPinnedURL())
@@ -75,7 +75,7 @@ final class RuntimeCustomPinnedURLTests: XCTestCase {
     func testReloadingACustomPinReloadsTheCustomURLInsteadOfTheNotionPage() throws {
         let panel = RuntimePanelCoordinator()
         let runtime = makeRuntime(panel: panel)
-        runtime.pin(page: try makePage(id: firstPageID, title: "Roadmap"))
+        runtime.activate(page: try makePage(id: firstPageID, title: "Roadmap"), source: .typedURL)
         runtime.setCustomPinnedURLsEnabled(true)
         runtime.customPinnedURLInputState.text = "https://canvas.example.edu"
         XCTAssertTrue(runtime.addCustomPinnedURL())
@@ -117,7 +117,7 @@ final class RuntimeCustomPinnedURLTests: XCTestCase {
         let panel = RuntimePanelCoordinator()
         let runtime = makeRuntime(panel: panel)
         let notionPage = try makePage(id: firstPageID, title: "Roadmap")
-        runtime.pin(page: notionPage)
+        runtime.activate(page: notionPage, source: .typedURL)
         runtime.setCustomPinnedURLsEnabled(true)
         runtime.customPinnedURLInputState.text = "https://canvas.example.edu"
         XCTAssertTrue(runtime.addCustomPinnedURL())

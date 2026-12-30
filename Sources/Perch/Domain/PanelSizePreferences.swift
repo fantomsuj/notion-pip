@@ -313,10 +313,6 @@ struct PanelSizePreferences: Codable, Equatable, Sendable {
             + customPresets.map(PanelSizePreset.custom)
     }
 
-    var defaultPreset: PanelSizePreset {
-        preset(withID: defaultPresetID) ?? .builtIn(.vertical)
-    }
-
     func preset(withID id: PanelSizePresetID) -> PanelSizePreset? {
         switch id {
         case .builtIn(let preset):
@@ -380,13 +376,6 @@ struct PanelSizePreferences: Codable, Equatable, Sendable {
             defaultPresetID = .vertical
         }
         return true
-    }
-
-    mutating func setDefaultPreset(id: PanelSizePresetID) throws {
-        guard preset(withID: id) != nil else {
-            throw PanelSizePreferencesError.presetNotFound(id)
-        }
-        defaultPresetID = id
     }
 
     mutating func setLastExplicitWorkingContentSize(_ contentSize: PanelContentSize?) {

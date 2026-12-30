@@ -1005,9 +1005,6 @@ final class NotionWebSessionTests: XCTestCase {
                     captureCompletion = completion
                 case .restore:
                     completion(.success(true))
-                case .insert:
-                    XCTFail("Unexpected insertion evaluation")
-                    completion(.success(false))
                 case .pasteMarkdown:
                     XCTFail("Unexpected markdown paste evaluation")
                     completion(.success(false))
@@ -1140,9 +1137,6 @@ final class NotionWebSessionTests: XCTestCase {
                         completion(result)
                     case .restore:
                         completion(.success(true))
-                    case .insert:
-                        XCTFail("Unexpected insertion evaluation")
-                        completion(.success(false))
                     case .pasteMarkdown:
                         XCTFail("Unexpected markdown paste evaluation")
                         completion(.success(false))
@@ -1229,8 +1223,6 @@ final class NotionWebSessionTests: XCTestCase {
                     completion(.success(self.validSelectionSnapshotValue(token: "initial")))
                 case .restore:
                     completion(.success(true))
-                case let .insert(text, _):
-                    completion(.success(self.validSelectionSnapshotValue(token: "after-\(text)")))
                 case let .pasteMarkdown(text, _):
                     completion(.success(self.validSelectionSnapshotValue(token: "after-\(text)")))
                 }
@@ -1241,14 +1233,14 @@ final class NotionWebSessionTests: XCTestCase {
         var insertionResults: [Bool] = []
 
         session.rememberCurrentEditorCursor { remembered = $0 }
-        session.insertAtSavedEditorCursor("alpha") { insertionResults.append($0) }
-        session.insertAtSavedEditorCursor("beta") { insertionResults.append($0) }
+        session.pasteMarkdownAtSavedEditorCursor("alpha") { insertionResults.append($0) }
+        session.pasteMarkdownAtSavedEditorCursor("beta") { insertionResults.append($0) }
 
         XCTAssertTrue(remembered)
         XCTAssertEqual(insertionResults, [true, true])
         XCTAssertEqual(evaluations.count, 3)
-        guard case let .insert(_, firstSnapshot) = evaluations[1],
-              case let .insert(_, secondSnapshot) = evaluations[2]
+        guard case let .pasteMarkdown(_, firstSnapshot) = evaluations[1],
+              case let .pasteMarkdown(_, secondSnapshot) = evaluations[2]
         else {
             return XCTFail("Expected two insertion evaluations")
         }
@@ -1270,8 +1262,6 @@ final class NotionWebSessionTests: XCTestCase {
                     captureCompletion = completion
                 case .restore:
                     completion(.success(true))
-                case .insert:
-                    completion(.success(self.validSelectionSnapshotValue(token: "advanced")))
                 case .pasteMarkdown:
                     completion(.success(self.validSelectionSnapshotValue(token: "advanced")))
                 }
@@ -1282,7 +1272,7 @@ final class NotionWebSessionTests: XCTestCase {
         session.rememberCurrentEditorCursor { results.append($0) }
         session.reloadPinnedPage(page)
         captureCompletion?(.success(validSelectionSnapshotValue(token: "stale")))
-        session.insertAtSavedEditorCursor("must not insert") { results.append($0) }
+        session.pasteMarkdownAtSavedEditorCursor("must not insert") { results.append($0) }
 
         XCTAssertEqual(results, [false, false])
     }
@@ -2008,9 +1998,6 @@ final class NotionWebSessionTests: XCTestCase {
                 case .restore:
                     XCTFail("Terminated DOM selection must never be restored")
                     completion(.success(false))
-                case .insert:
-                    insertionEvaluationCount += 1
-                    completion(.success(self.validSelectionSnapshotValue()))
                 case .pasteMarkdown:
                     insertionEvaluationCount += 1
                     completion(.success(self.validSelectionSnapshotValue()))
@@ -2024,7 +2011,7 @@ final class NotionWebSessionTests: XCTestCase {
 
         session.webViewWebContentProcessDidTerminate(webView)
         var insertionSucceeded = true
-        session.insertAtSavedEditorCursor("unsafe") { insertionSucceeded = $0 }
+        session.pasteMarkdownAtSavedEditorCursor("unsafe") { insertionSucceeded = $0 }
         session.webView(webView, didFinish: nil)
 
         XCTAssertTrue(remembered)
@@ -3721,9 +3708,6 @@ private final class SelectionEvaluationRecorder {
             }
         case .restore:
             completion(.success(true))
-        case .insert:
-            XCTFail("Unexpected insertion evaluation")
-            completion(.success(false))
         case .pasteMarkdown:
             XCTFail("Unexpected markdown paste evaluation")
             completion(.success(false))

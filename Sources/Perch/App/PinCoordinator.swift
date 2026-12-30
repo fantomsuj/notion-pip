@@ -8,8 +8,6 @@ enum PinInputError: Error, Equatable {
 @MainActor
 final class PinCoordinator {
     private let panelCoordinator: any PiPPanelCoordinating
-    private let pasteboard: any PasteboardReading
-    private let requestPageURLFocus: () -> Void
 
     var currentPage: NotionPageReference? {
         panelCoordinator.currentPage
@@ -37,14 +35,8 @@ final class PinCoordinator {
         panelCoordinator.currentCustomURL
     }
 
-    init(
-        panelCoordinator: any PiPPanelCoordinating,
-        pasteboard: any PasteboardReading,
-        requestPageURLFocus: @escaping () -> Void
-    ) {
+    init(panelCoordinator: any PiPPanelCoordinating) {
         self.panelCoordinator = panelCoordinator
-        self.pasteboard = pasteboard
-        self.requestPageURLFocus = requestPageURLFocus
     }
 
     func pin(page: NotionPageReference) {
@@ -133,16 +125,6 @@ final class PinCoordinator {
         } catch {
             return .failure(.invalidURL)
         }
-    }
-
-    func pageFromClipboard() -> NotionPageReference? {
-        guard let clipboardValue = pasteboard.readString(),
-              case let .success(page) = page(from: clipboardValue)
-        else {
-            requestPageURLFocus()
-            return nil
-        }
-        return page
     }
 
     func externalPages(from urls: [URL]) -> [(NotionPageReference, ExternalURLSource)] {

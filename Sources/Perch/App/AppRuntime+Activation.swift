@@ -86,31 +86,6 @@ extension AppRuntime {
         }
     }
 
-    func handleMenuBarActivation() {
-        cancelShortcutGesture(restashTransientPanel: false)
-        switch pinCoordinator.presentationState {
-        case .stashed:
-            peekFocusRestorer.captureReturnTarget()
-            guard pinCoordinator.stashOrRestoreCurrentPage() else {
-                peekFocusRestorer.clearReturnTarget()
-                presentCurrentPageSetup()
-                return
-            }
-        case .visible:
-            guard performExplicitStashWithFocusRestoration({
-                pinCoordinator.stashOrRestoreCurrentPage()
-            }) else {
-                presentCurrentPageSetup()
-                return
-            }
-        case .unavailable:
-            guard pinCoordinator.stashOrRestoreCurrentPage() else {
-                presentCurrentPageSetup()
-                return
-            }
-        }
-    }
-
     @discardableResult
     func validatePageURL() -> Bool {
         switch pinCoordinator.page(from: pageURLText) {
@@ -122,10 +97,6 @@ extension AppRuntime {
             showValidationFailure("Use a Notion page URL (https:// or notion://) with a page ID.")
             return false
         }
-    }
-
-    func pin(page: NotionPageReference) {
-        activate(page: page, source: .pagePicker)
     }
 
     func reloadSavedPin() {

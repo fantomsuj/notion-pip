@@ -11,7 +11,7 @@ import WebKit
 /// the window, so the page is laid out once.
 @MainActor
 final class PanelContentContainerView: NSView {
-    private(set) var content: NSView
+    let content: NSView
     private(set) var frozenContentSize: CGSize?
 
     init(content: NSView) {
@@ -31,17 +31,6 @@ final class PanelContentContainerView: NSView {
 
     var isContentFrozen: Bool {
         frozenContentSize != nil
-    }
-
-    /// Replaces the hosted root view while keeping the container's current
-    /// geometry and freeze state intact.
-    func swapContent(to newContent: NSView) {
-        guard content !== newContent else { return }
-        content.removeFromSuperview()
-        content = newContent
-        newContent.autoresizingMask = []
-        addSubview(newContent)
-        layoutContent()
     }
 
     /// Holds the content at `size`, centered, until `unfreezeContent()`.

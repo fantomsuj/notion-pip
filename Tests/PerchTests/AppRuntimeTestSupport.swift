@@ -8,7 +8,6 @@ let secondPageID = "fedcba9876543210fedcba9876543210"
 @MainActor
 func makeRuntime(
     panel: RuntimePanelCoordinator,
-    pasteboard: any PasteboardReading = RuntimePasteboard(value: nil),
     shortcutRegistrar: any GlobalShortcutRegistering = RuntimeShortcutRegistrar(),
     pageRepository: (any PageWorkingSetPersisting)? = nil,
     shortcutHoldDuration: Duration = .milliseconds(300),
@@ -46,7 +45,6 @@ func makeRuntime(
     )
     return AppRuntime(
         panelCoordinator: panel,
-        pasteboard: pasteboard,
         shortcutRegistrar: shortcutRegistrar,
         menuBarIconPreferenceStore: preferenceStore,
         holdToPeekPreferenceStore: holdPreferenceStore,
@@ -367,20 +365,6 @@ final class RuntimeSettingsWindowPresenter: SettingsWindowPresenting {
     }
 }
 
-final class RuntimePasteboard: PasteboardReading {
-    let value: String?
-    private(set) var readCount = 0
-
-    init(value: String?) {
-        self.value = value
-    }
-
-    func readString() -> String? {
-        readCount += 1
-        return value
-    }
-}
-
 @MainActor
 final class RuntimeShortcutRegistrar: GlobalShortcutRegistering {
     var handler: (@MainActor () -> Void)?
@@ -471,7 +455,6 @@ actor RuntimePinnedPageRepository: PageWorkingSetPersisting {
     func workingSet() async throws -> PageWorkingSetSnapshot {
         PageWorkingSetSnapshot(
             activePage: try await activePageSnapshot(),
-            pinnedPages: [],
             recentPages: [],
             restorations: []
         )
@@ -481,7 +464,7 @@ actor RuntimePinnedPageRepository: PageWorkingSetPersisting {
         let workingSet = try await workingSet()
         return PiPRecentPagesSnapshot.assemble(
             activePage: workingSet.activePage,
-            recentHistory: workingSet.pinnedPages + workingSet.recentPages,
+            recentHistory: workingSet.recentPages,
             restorations: workingSet.restorations,
             limit: limit
         )
@@ -504,17 +487,6 @@ actor RuntimePinnedPageRepository: PageWorkingSetPersisting {
             displayTitle: page.displayTitle,
             timestamp: .distantPast
         )
-    }
-
-    func setPinned(
-        _ isPinned: Bool,
-        page: NotionPageReference
-    ) async throws -> StoredPageSnapshot {
-        try await recordVisit(page)
-    }
-
-    func setRole(_ role: String?, pageID: String) throws -> StoredPageSnapshot {
-        throw PageRepositoryError.roleRequiresPinnedPage
     }
 
     func saveRestoration(

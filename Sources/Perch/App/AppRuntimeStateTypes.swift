@@ -41,10 +41,8 @@ enum ServiceHealthIssue: String, Comparable, Identifiable, Sendable {
 enum PageActivationSource: Equatable, Sendable {
     case restored
     case typedURL
-    case clipboard
     case externalRoute(ExternalURLSource)
     case notionWebSession
-    case pagePicker
     case pageSwitcher
     case edgeHandleDrop
     case customPinnedURL

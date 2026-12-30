@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Fast page switching now always favors the pages you visited most recently.
+  Favorites saved by older versions could take every warm slot, with no way to
+  remove them.
+
+### Removed
+
+- The leftover favorites and roles code. Its page switcher was replaced by
+  Notion search in August, so nothing in the app could add, remove, or label a
+  favorite. Favorites from older versions stay in the local store unused, except
+  that a store with no active page still opens on its newest favorite.
+- Unused code: the page picker view, clipboard page entry, plain-text cursor
+  insert, old switcher and onboarding animations, and related helpers.
+
 ## 0.1.6 - 2026-12-22
 
 0.1.5 was built but never published, so this is the first update since 0.1.2

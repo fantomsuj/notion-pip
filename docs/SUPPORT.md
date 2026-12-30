@@ -33,10 +33,10 @@ Local agent streaming is opt-in under Settings → Local Agents. Agents stream M
 
 ## Local storage recovery
 
-If Perch cannot open or migrate its local SwiftData store, it opens a normal recovery window before onboarding or Settings. Your Notion pages, account, sign-in, and embedded website data are unaffected. The failure concerns only Perch's device-local page history, pin roles, and restoration state.
+If Perch cannot open or migrate its local SwiftData store, it opens a normal recovery window before onboarding or Settings. Your Notion pages, account, sign-in, and embedded website data are unaffected. The failure concerns only Perch's device-local page history and restoration state.
 
 - **Reveal Store in Finder** selects `Perch.store` when it exists, or the containing `~/Library/Application Support/com.fantomsuj.Perch` folder when it does not.
-- **Continue Without Saving** keeps the current app process running with local page-history persistence disabled. Notion remains usable, but visits, pins, roles, and restoration changes from that session are not saved. Settings keeps a Service Health warning whose **Review Recovery Options** button reopens the recovery window.
+- **Continue Without Saving** keeps the current app process running with local page-history persistence disabled. Notion remains usable, but visits and restoration changes from that session are not saved. Settings keeps a Service Health warning whose **Review Recovery Options** button reopens the recovery window.
 - **Archive Store and Quit…** asks for confirmation, moves the existing store artifacts into a new collision-free folder under `~/Library/Application Support/com.fantomsuj.Perch/Recovery/Perch-store-<UTC timestamp>/`, and then quits normally. Reopening Perch creates an empty local store through its ordinary startup path.
 
 Only these artifacts are eligible for an archive:

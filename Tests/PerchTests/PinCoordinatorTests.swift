@@ -1554,9 +1554,7 @@ final class PinCoordinatorTests: XCTestCase {
     func testPinCoordinatorExposesNarrowStashOrRestoreAction() throws {
         let panel = FakePanelCoordinator()
         let coordinator = PinCoordinator(
-            panelCoordinator: panel,
-            pasteboard: FakePasteboard(value: nil),
-            requestPageURLFocus: {}
+            panelCoordinator: panel
         )
         let page = try makePage(id: firstPageID, title: "Roadmap")
         coordinator.pin(page: page)
@@ -1777,9 +1775,7 @@ final class PinCoordinatorTests: XCTestCase {
     func testPinCoordinatorUsesReplaceForDifferentActivePage() throws {
         let panel = FakePanelCoordinator()
         let coordinator = PinCoordinator(
-            panelCoordinator: panel,
-            pasteboard: FakePasteboard(value: nil),
-            requestPageURLFocus: {}
+            panelCoordinator: panel
         )
         let firstPage = try makePage(id: firstPageID, title: "Roadmap")
         let secondPage = try makePage(id: secondPageID, title: "Notes")
@@ -1794,9 +1790,7 @@ final class PinCoordinatorTests: XCTestCase {
     func testExternalRouteParsingReturnsCanonicalPageForRuntimeActivation() throws {
         let panel = FakePanelCoordinator()
         let coordinator = PinCoordinator(
-            panelCoordinator: panel,
-            pasteboard: FakePasteboard(value: nil),
-            requestPageURLFocus: {}
+            panelCoordinator: panel
         )
         let routeURL = try XCTUnwrap(
             URL(
@@ -1830,31 +1824,10 @@ final class PinCoordinatorTests: XCTestCase {
         XCTAssertEqual(handler.deliveries, [[routeURL]])
     }
 
-    func testMenuDisplayTitleIsLimitedToThirtyCharacters() throws {
-        let page = try makePage(
-            id: firstPageID,
-            title: "12345678901234567890123456789012345"
-        )
-
-        let title = PagePickerDisplay.title(for: page)
-
-        XCTAssertEqual(title, "12345678901234567890123456789…")
-        XCTAssertEqual(title.count, 30)
-        XCTAssertEqual(
-            PagePickerDisplay.helpText(for: page),
-            "12345678901234567890123456789012345"
-        )
-        XCTAssertEqual(
-            PagePickerDisplay.fullTitle(for: page),
-            "12345678901234567890123456789012345"
-        )
-    }
-
     func testAppRuntimeRegistersShortcutOnlyOnce() {
         let shortcut = FakeShortcutRegistrar()
         let runtime = AppRuntime(
             panelCoordinator: FakePanelCoordinator(),
-            pasteboard: FakePasteboard(value: nil),
             shortcutRegistrar: shortcut
         )
 
@@ -2802,14 +2775,6 @@ final class FakePanelCoordinator: PiPPanelCoordinating {
             _ = showCurrentPage()
         }
         return true
-    }
-}
-
-struct FakePasteboard: PasteboardReading {
-    let value: String?
-
-    func readString() -> String? {
-        value
     }
 }
 

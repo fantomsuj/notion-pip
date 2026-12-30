@@ -4,11 +4,10 @@ import XCTest
 @testable import Perch
 
 final class PageRepositoryTests: XCTestCase {
-    func testDisplayTitleUsesCanonicalIDAndPrefersActiveThenPinnedThenRecent() async throws {
+    func testDisplayTitleUsesCanonicalIDAndPrefersActiveThenRecent() async throws {
         let container = try makeContainer()
         let context = ModelContext(container)
         let active = try page(slug: "Active", id: firstPageID)
-        let pinned = try page(slug: "Pinned", id: secondPageID)
         let recent = try page(slug: "Recent", id: "11111111111111111111111111111111")
         let blank = try page(slug: "Blank", id: "22222222222222222222222222222222")
 
@@ -21,34 +20,10 @@ final class PageRepositoryTests: XCTestCase {
             )
         )
         context.insert(
-            PinnedPageModel(
-                stableID: active.pageID,
-                canonicalURL: active.canonicalURL.absoluteString,
-                displayTitle: "Pinned title",
-                pinnedAt: Date(timeIntervalSince1970: 3)
-            )
-        )
-        context.insert(
             RecentPageModel(
                 stableID: active.pageID,
                 canonicalURL: active.canonicalURL.absoluteString,
                 displayTitle: "Recent title",
-                visitedAt: Date(timeIntervalSince1970: 2)
-            )
-        )
-        context.insert(
-            PinnedPageModel(
-                stableID: pinned.pageID,
-                canonicalURL: pinned.canonicalURL.absoluteString,
-                displayTitle: "Pinned fallback",
-                pinnedAt: Date(timeIntervalSince1970: 3)
-            )
-        )
-        context.insert(
-            RecentPageModel(
-                stableID: pinned.pageID,
-                canonicalURL: pinned.canonicalURL.absoluteString,
-                displayTitle: "Recent fallback",
                 visitedAt: Date(timeIntervalSince1970: 2)
             )
         )
@@ -72,13 +47,11 @@ final class PageRepositoryTests: XCTestCase {
 
         let repository = PageRepository(container: container)
         let activeTitle = await repository.displayTitle(for: active.pageID.uppercased())
-        let pinnedTitle = await repository.displayTitle(for: pinned.pageID)
         let recentTitle = await repository.displayTitle(for: recent.pageID)
         let blankTitle = await repository.displayTitle(for: blank.pageID)
         let unknownTitle = await repository.displayTitle(for: "unknown")
 
         XCTAssertEqual(activeTitle, "Active title")
-        XCTAssertEqual(pinnedTitle, "Pinned fallback")
         XCTAssertEqual(recentTitle, "Recent only")
         XCTAssertNil(blankTitle)
         XCTAssertNil(unknownTitle)
@@ -97,14 +70,6 @@ final class PageRepositoryTests: XCTestCase {
             )
         )
         context.insert(
-            PinnedPageModel(
-                stableID: page.pageID,
-                canonicalURL: page.canonicalURL.absoluteString,
-                displayTitle: "Pinned title",
-                pinnedAt: Date(timeIntervalSince1970: 2)
-            )
-        )
-        context.insert(
             RecentPageModel(
                 stableID: page.pageID,
                 canonicalURL: page.canonicalURL.absoluteString,
@@ -116,24 +81,7 @@ final class PageRepositoryTests: XCTestCase {
 
         let title = await PageRepository(container: container).displayTitle(for: page.pageID)
 
-        XCTAssertEqual(title, "Pinned title")
-    }
-
-    func testRecentPiPPagesIncludesRecentlyVisitedPinnedPageInVisitOrder() async throws {
-        let clock = TestDateProvider(Date(timeIntervalSince1970: 100))
-        let repository = PageRepository(container: try makeContainer(), clock: clock)
-        let pinned = try page(slug: "Pinned-project", id: firstPageID)
-        let recent = try page(slug: "Recent-notes", id: secondPageID)
-
-        _ = try await repository.setPinned(true, page: pinned)
-        _ = try await repository.recordVisit(recent)
-        clock.advance(by: 100)
-        _ = try await repository.recordVisit(pinned)
-
-        let result = try await repository.recentPiPPages(limit: 5)
-
-        XCTAssertEqual(result.pages.map(\.pageID), [pinned.pageID, recent.pageID])
-        XCTAssertEqual(result.activePageID, pinned.pageID)
+        XCTAssertEqual(title, "Recent title")
     }
 
     func testRecentPiPPagesHonorsLimitAndRetainsMatchingRestorations() async throws {
@@ -196,7 +144,7 @@ final class PageRepositoryTests: XCTestCase {
         XCTAssertEqual(fallback.activePageID, active.pageID)
     }
 
-    func testRecordVisitUpdatesActivePageAndKeepsOnlySevenUnpinnedRecents() async throws {
+    func testRecordVisitUpdatesActivePageAndKeepsOnlySevenRecents() async throws {
         let repository = try PageRepository(container: makeContainer())
         let pages = try (0..<8).map(page(number:))
 
@@ -210,149 +158,6 @@ final class PageRepositoryTests: XCTestCase {
             workingSet.recentPages.map(\.pageID),
             pages[1...7].reversed().map(\.pageID)
         )
-    }
-
-    func testPinnedPageIsExcludedFromRecentsAndReturnsWhenUnpinned() async throws {
-        let clock = AdvancingPageClock(start: Date(timeIntervalSince1970: 1_000))
-        let repository = try PageRepository(container: makeContainer(), clock: clock)
-        let pinned = try page(number: 0)
-        let recent = try page(number: 1)
-
-        _ = try await repository.recordVisit(pinned)
-        _ = try await repository.setPinned(true, page: pinned)
-        _ = try await repository.recordVisit(recent)
-
-        var workingSet = try await repository.workingSet()
-        XCTAssertEqual(workingSet.pinnedPages.map(\.pageID), [pinned.pageID])
-        XCTAssertEqual(workingSet.recentPages.map(\.pageID), [recent.pageID])
-
-        _ = try await repository.setPinned(false, page: pinned)
-        workingSet = try await repository.workingSet()
-        XCTAssertTrue(workingSet.pinnedPages.isEmpty)
-        XCTAssertEqual(
-            workingSet.recentPages.map(\.pageID),
-            [recent.pageID, pinned.pageID]
-        )
-    }
-
-    func testEighthPinIsRejectedWithoutMutatingExistingPins() async throws {
-        let repository = try PageRepository(container: makeContainer())
-        let pages = try (0..<8).map(page(number:))
-        for page in pages.prefix(7) {
-            _ = try await repository.setPinned(true, page: page)
-        }
-
-        do {
-            _ = try await repository.setPinned(true, page: pages[7])
-            XCTFail("Expected the eighth pin to be rejected")
-        } catch {
-            XCTAssertEqual(error as? PageRepositoryError, .pinLimitReached(maximum: 7))
-        }
-
-        let workingSet = try await repository.workingSet()
-        XCTAssertEqual(Set(workingSet.pinnedPages.map(\.pageID)), Set(pages.prefix(7).map(\.pageID)))
-        XCTAssertFalse(workingSet.pinnedPages.contains { $0.pageID == pages[7].pageID })
-    }
-
-    func testFailedPinSaveRollsBackPinAndRecentMetadata() async throws {
-        let failure = FailNextPageSave()
-        let repository = try PageRepository(
-            container: makeContainer(),
-            clock: TestDateProvider(Date(timeIntervalSince1970: 4_000)),
-            beforeSave: failure.check
-        )
-        let page = try page(number: 0)
-
-        failure.failNext()
-        do {
-            _ = try await repository.setPinned(true, page: page)
-            XCTFail("Expected injected pin save failure")
-        } catch is FailNextPageSave.ExpectedFailure {}
-
-        let workingSet = try await repository.workingSet()
-        XCTAssertTrue(workingSet.pinnedPages.isEmpty)
-        XCTAssertTrue(workingSet.recentPages.isEmpty)
-    }
-
-    func testRolePersistsLocallyWithoutChangingTitlePinOrderOrRecents() async throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let storeURL = directory.appendingPathComponent("PinnedRoles.store")
-        let first = try page(slug: "Daily-Planner", id: firstPageID)
-        let second = try page(slug: "Project-Brief", id: secondPageID)
-        let recent = try page(number: 3)
-
-        do {
-            let repository = PageRepository(
-                container: try PerchPersistence.makeContainer(storeURL: storeURL),
-                clock: AdvancingPageClock(start: Date(timeIntervalSince1970: 1_000))
-            )
-            _ = try await repository.setPinned(true, page: first)
-            _ = try await repository.setPinned(true, page: second)
-            _ = try await repository.recordVisit(recent)
-            _ = try await repository.setRole("  Today\nPlanner  ", pageID: first.pageID)
-        }
-
-        let reopened = PageRepository(
-            container: try PerchPersistence.makeContainer(storeURL: storeURL)
-        )
-        let workingSet = try await reopened.workingSet()
-
-        XCTAssertEqual(workingSet.pinnedPages.map(\.pageID), [second.pageID, first.pageID])
-        XCTAssertEqual(workingSet.pinnedPages.map(\.role), [nil, "Today Planner"])
-        XCTAssertEqual(workingSet.pinnedPages.last?.displayTitle, "Daily Planner")
-        XCTAssertEqual(workingSet.recentPages.map(\.pageID), [recent.pageID])
-    }
-
-    func testDuplicateRoleIsRejectedWithoutMutatingPersistedRoles() async throws {
-        let repository = PageRepository(container: try makeContainer())
-        let first = try page(slug: "First", id: firstPageID)
-        let second = try page(slug: "Second", id: secondPageID)
-        _ = try await repository.setPinned(true, page: first)
-        _ = try await repository.setPinned(true, page: second)
-        _ = try await repository.setRole("Café", pageID: first.pageID)
-
-        do {
-            _ = try await repository.setRole("cafe", pageID: second.pageID)
-            XCTFail("Expected duplicate role rejection")
-        } catch {
-            XCTAssertEqual(error as? PageRepositoryError, .duplicateRole)
-        }
-
-        let workingSet = try await repository.workingSet()
-        XCTAssertEqual(workingSet.pinnedPages.compactMap(\.role), ["Café"])
-    }
-
-    func testClearingRolePreservesPinTimestampAndTitle() async throws {
-        let repository = PageRepository(container: try makeContainer())
-        let page = try page(slug: "Daily-Planner", id: firstPageID)
-        let pinned = try await repository.setPinned(true, page: page)
-        _ = try await repository.setRole("Today", pageID: page.pageID)
-
-        let cleared = try await repository.setRole(nil, pageID: page.pageID)
-
-        XCTAssertNil(cleared.role)
-        XCTAssertEqual(cleared.displayTitle, "Daily Planner")
-        XCTAssertEqual(cleared.timestamp, pinned.timestamp)
-    }
-
-    func testRoleCannotBeStoredForAnUnpinnedPage() async throws {
-        let repository = PageRepository(container: try makeContainer())
-        let page = try page(slug: "Recent", id: firstPageID)
-        _ = try await repository.recordVisit(page)
-
-        do {
-            _ = try await repository.setRole("Today", pageID: page.pageID)
-            XCTFail("Expected roles to be limited to pinned pages")
-        } catch {
-            XCTAssertEqual(error as? PageRepositoryError, .roleRequiresPinnedPage)
-        }
-
-        let workingSet = try await repository.workingSet()
-        XCTAssertTrue(workingSet.pinnedPages.isEmpty)
-        XCTAssertEqual(workingSet.recentPages.map(\.pageID), [page.pageID])
     }
 
     func testVisitAndRestorationPruningCommitTogether() async throws {
@@ -415,11 +220,11 @@ final class PageRepositoryTests: XCTestCase {
         let context = ModelContext(container)
         let valid = try page(number: 0)
         context.insert(
-            PinnedPageModel(
+            RecentPageModel(
                 stableID: valid.pageID,
                 canonicalURL: valid.canonicalURL.absoluteString,
                 displayTitle: valid.displayTitle,
-                pinnedAt: Date(timeIntervalSince1970: 4_000)
+                visitedAt: Date(timeIntervalSince1970: 4_000)
             )
         )
         context.insert(
@@ -433,8 +238,7 @@ final class PageRepositoryTests: XCTestCase {
         try context.save()
 
         let workingSet = try await PageRepository(container: container).workingSet()
-        XCTAssertEqual(workingSet.pinnedPages.map(\.pageID), [valid.pageID])
-        XCTAssertTrue(workingSet.recentPages.isEmpty)
+        XCTAssertEqual(workingSet.recentPages.map(\.pageID), [valid.pageID])
     }
 
     func testBootstrapActivePageUsesNewestLegacyPin() async throws {
@@ -462,50 +266,72 @@ final class PageRepositoryTests: XCTestCase {
 
         let repository = PageRepository(container: container)
         let workingSet = try await repository.workingSet()
-        let pins = try await repository.pinnedPages()
 
         XCTAssertEqual(workingSet.activePage?.pageID, newer.pageID)
-        XCTAssertEqual(pins.map(\.pageID), [newer.pageID, older.pageID])
     }
 
-    func testWorkingSetReadDoesNotDeleteOverflowLegacyPinsOrRestorations() async throws {
+    func testLeftoverFavoritesDoNotAffectTheWorkingSet() async throws {
         let container = try makeContainer()
         let context = ModelContext(container)
-        let pages = try (0..<8).map(page(number:))
-        for (index, page) in pages.enumerated() {
-            let timestamp = Date(timeIntervalSince1970: TimeInterval(index + 1))
+        let favorites = try (0..<3).map(page(number:))
+        for favorite in favorites {
             context.insert(
                 PinnedPageModel(
-                    stableID: page.pageID,
-                    canonicalURL: page.canonicalURL.absoluteString,
-                    displayTitle: page.displayTitle,
-                    pinnedAt: timestamp
-                )
-            )
-            context.insert(
-                PageRestorationModel(
-                    stableID: page.pageID,
-                    lastURL: page.canonicalURL.absoluteString,
-                    scrollX: 0,
-                    scrollY: Double(index),
-                    scrollProgress: 0.5,
-                    updatedAt: timestamp
+                    stableID: favorite.pageID,
+                    canonicalURL: favorite.canonicalURL.absoluteString,
+                    displayTitle: favorite.displayTitle,
+                    role: "Today",
+                    pinnedAt: Date(timeIntervalSince1970: 9_000)
                 )
             )
         }
         try context.save()
+        let repository = PageRepository(container: container)
+        let visited = try page(number: 5)
 
-        let workingSet = try await PageRepository(container: container).workingSet()
-        let persistedRestorations = try ModelContext(container).fetch(
-            FetchDescriptor<PageRestorationModel>()
+        _ = try await repository.recordVisit(visited)
+        _ = try await repository.recordVisit(favorites[0])
+        let workingSet = try await repository.workingSet()
+
+        XCTAssertEqual(
+            workingSet.recentPages.map(\.pageID),
+            [favorites[0].pageID, visited.pageID]
         )
-
-        XCTAssertEqual(workingSet.pinnedPages.count, 8)
-        XCTAssertEqual(workingSet.restorations.count, 8)
-        XCTAssertEqual(persistedRestorations.count, 8)
+        XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<PinnedPageModel>()), 3)
     }
 
-    func testFailedRecentInsertIsRolledBackBeforeLaterPinSave() async throws {
+    func testUpgradedActivePageKeepsItsRestorationWithoutARecentRow() async throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let favorite = try page(number: 0)
+        context.insert(
+            PinnedPageModel(
+                stableID: favorite.pageID,
+                canonicalURL: favorite.canonicalURL.absoluteString,
+                displayTitle: favorite.displayTitle,
+                pinnedAt: Date(timeIntervalSince1970: 1_000)
+            )
+        )
+        context.insert(
+            PageRestorationModel(
+                stableID: favorite.pageID,
+                lastURL: favorite.canonicalURL.absoluteString,
+                scrollX: 0,
+                scrollY: 80,
+                scrollProgress: 0.5,
+                updatedAt: Date(timeIntervalSince1970: 1_000)
+            )
+        )
+        try context.save()
+
+        let workingSet = try await PageRepository(container: container).workingSet()
+
+        XCTAssertEqual(workingSet.activePage?.pageID, favorite.pageID)
+        XCTAssertTrue(workingSet.recentPages.isEmpty)
+        XCTAssertEqual(workingSet.restorations.map(\.pageID), [favorite.pageID])
+    }
+
+    func testFailedVisitIsRolledBackBeforeLaterVisit() async throws {
         let failure = FailNextPageSave()
         let repository = try PageRepository(
             container: makeContainer(),
@@ -515,13 +341,14 @@ final class PageRepositoryTests: XCTestCase {
 
         failure.failNext()
         do {
-            _ = try await repository.recordRecent(try page(slug: "Failed-Recent", id: firstPageID))
-            XCTFail("Expected injected recent save failure")
+            _ = try await repository.recordVisit(try page(slug: "Failed-Visit", id: firstPageID))
+            XCTFail("Expected injected visit save failure")
         } catch is FailNextPageSave.ExpectedFailure {}
 
-        _ = try await repository.pin(try page(slug: "Pinned", id: secondPageID))
-        let recents = try await repository.recentPages()
-        XCTAssertTrue(recents.isEmpty)
+        _ = try await repository.recordVisit(try page(slug: "Saved", id: secondPageID))
+        let workingSet = try await repository.workingSet()
+        XCTAssertEqual(workingSet.activePage?.pageID, secondPageID)
+        XCTAssertEqual(workingSet.recentPages.map(\.pageID), [secondPageID])
     }
 
     private func makeContainer() throws -> ModelContainer {

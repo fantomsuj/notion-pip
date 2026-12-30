@@ -78,15 +78,11 @@ final class RuntimeActivationAndMenuBarTests: XCTestCase {
         XCTAssertEqual(panel.shownPages.map(\.pageID), [firstPageID])
     }
 
-    func testShortcutRestoresStashedPinnedPanelWithoutRepinningOrReadingPasteboard() throws {
+    func testShortcutRestoresPanelThatStartsStashed() throws {
         let panel = RuntimePanelCoordinator()
         let shortcut = RuntimeShortcutRegistrar()
-        let pasteboard = RuntimePasteboard(
-            value: "https://www.notion.so/Notes-\(secondPageID)"
-        )
         let runtime = makeRuntime(
             panel: panel,
-            pasteboard: pasteboard,
             shortcutRegistrar: shortcut
         )
         let page = try makePage(id: firstPageID, title: "Roadmap")
@@ -99,16 +95,13 @@ final class RuntimeActivationAndMenuBarTests: XCTestCase {
         XCTAssertTrue(panel.isVisible)
         XCTAssertEqual(panel.currentPage, page)
         XCTAssertEqual(panel.shownPages.map(\.pageID), [firstPageID])
-        XCTAssertEqual(pasteboard.readCount, 0)
     }
 
     func testShortcutStashesVisiblePinnedPanel() throws {
         let panel = RuntimePanelCoordinator()
         let shortcut = RuntimeShortcutRegistrar()
-        let pasteboard = RuntimePasteboard(value: nil)
         let runtime = makeRuntime(
             panel: panel,
-            pasteboard: pasteboard,
             shortcutRegistrar: shortcut
         )
         let page = try makePage(id: firstPageID, title: "Roadmap")
@@ -121,7 +114,6 @@ final class RuntimeActivationAndMenuBarTests: XCTestCase {
         XCTAssertTrue(panel.isStashed)
         XCTAssertEqual(panel.currentPage, page)
         XCTAssertEqual(panel.shownPages.map(\.pageID), [firstPageID])
-        XCTAssertEqual(pasteboard.readCount, 0)
     }
 
     func testShortcutCollapsesExpandedPiPBeforeStashingIt() throws {
@@ -162,11 +154,9 @@ final class RuntimeActivationAndMenuBarTests: XCTestCase {
     func testShortcutPresentsSettingsAndFocusesURLInputWhenNoPageIsAvailable() {
         let panel = RuntimePanelCoordinator()
         let shortcut = RuntimeShortcutRegistrar()
-        let pasteboard = RuntimePasteboard(value: nil)
         let settings = RuntimeSettingsWindowPresenter()
         let runtime = makeRuntime(
             panel: panel,
-            pasteboard: pasteboard,
             shortcutRegistrar: shortcut
         )
         runtime.bind(settingsWindowPresenter: settings)
@@ -176,7 +166,6 @@ final class RuntimeActivationAndMenuBarTests: XCTestCase {
 
         XCTAssertEqual(settings.showCount, 1)
         XCTAssertEqual(runtime.pageURLFocusRequest, 1)
-        XCTAssertEqual(pasteboard.readCount, 0)
         XCTAssertNil(panel.currentPage)
         XCTAssertFalse(panel.isVisible)
     }
@@ -297,29 +286,11 @@ final class RuntimeActivationAndMenuBarTests: XCTestCase {
         let settings = RuntimeSettingsWindowPresenter()
         let runtime = AppRuntime(
             panelCoordinator: panel,
-            pasteboard: RuntimePasteboard(value: nil),
             shortcutRegistrar: RuntimeShortcutRegistrar()
         )
         runtime.bind(settingsWindowPresenter: settings)
 
         runtime.performStatusMenuContextCommand(.openSettings)
-
-        XCTAssertEqual(settings.showCount, 1)
-        XCTAssertEqual(runtime.pageURLFocusRequest, 1)
-        XCTAssertFalse(panel.isVisible)
-    }
-
-    func testMenuBarActivationWithoutCurrentPageShowsSettingsAndFocusesPageURL() {
-        let panel = RuntimePanelCoordinator()
-        let settings = RuntimeSettingsWindowPresenter()
-        let runtime = AppRuntime(
-            panelCoordinator: panel,
-            pasteboard: RuntimePasteboard(value: nil),
-            shortcutRegistrar: RuntimeShortcutRegistrar()
-        )
-        runtime.bind(settingsWindowPresenter: settings)
-
-        runtime.handleMenuBarActivation()
 
         XCTAssertEqual(settings.showCount, 1)
         XCTAssertEqual(runtime.pageURLFocusRequest, 1)
@@ -476,12 +447,12 @@ final class RuntimeActivationAndMenuBarTests: XCTestCase {
         )
         panel.simulateStashedState()
 
-        runtime.handleMenuBarActivation()
+        runtime.performStatusMenuContextCommand(.show)
         XCTAssertTrue(panel.isVisible)
         XCTAssertEqual(focus.captureReturnTargetCount, 1)
         XCTAssertEqual(focus.restoreReturnTargetCount, 0)
 
-        runtime.handleMenuBarActivation()
+        runtime.performStatusMenuContextCommand(.stash)
         XCTAssertTrue(panel.isStashed)
         XCTAssertEqual(focus.restoreReturnTargetCount, 1)
     }

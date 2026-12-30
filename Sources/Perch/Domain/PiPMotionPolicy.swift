@@ -42,29 +42,6 @@ enum StatusBannerMotion {
     }
 }
 
-/// Menu-dropdown motion for the page-switcher popover content.
-enum PageSwitcherDropdownMotion {
-    static let appearDuration = MotionTokens.Duration.fast
-    static let dismissDuration = MotionTokens.Duration.quick
-    static let restScale = MotionTokens.Scale.medium
-    static let closingScale = MotionTokens.Scale.tiny
-
-    static func animation(isAppearing: Bool, reducesMotion: Bool) -> Animation? {
-        MotionTokens.animation(
-            duration: isAppearing ? appearDuration : dismissDuration,
-            curve: .smoothOut,
-            reducesMotion: reducesMotion
-        )
-    }
-
-    static func scale(isOpen: Bool, isClosing: Bool) -> CGFloat {
-        if isClosing {
-            return closingScale
-        }
-        return isOpen ? 1 : restScale
-    }
-}
-
 /// Cross-fade with blur and scale for two glyphs in one slot.
 enum IconSwapMotion {
     static let duration = MotionTokens.Duration.fast
@@ -194,36 +171,6 @@ enum CornerSelectionMotion {
         MotionTokens.animation(
             duration: duration,
             curve: .smoothOut,
-            reducesMotion: reducesMotion
-        )
-    }
-}
-
-/// Staggered texts-reveal for onboarding copy and shelf rows.
-enum TextsRevealMotion {
-    static let duration = MotionTokens.Duration.verySlow
-    static let distance = MotionTokens.Distance.medium
-    static let stagger = MotionTokens.Duration.stagger
-    static let blurRadius = MotionTokens.Blur.medium
-    static let fadeOutDuration = MotionTokens.Duration.fast
-
-    static func appearDelay(forLine index: Int) -> TimeInterval {
-        stagger * TimeInterval(max(index, 0))
-    }
-
-    static func appearAnimation(line index: Int, reducesMotion: Bool) -> Animation? {
-        MotionTokens.animation(
-            duration: duration,
-            curve: .smoothOut,
-            reducesMotion: reducesMotion
-        )?
-        .delay(appearDelay(forLine: index))
-    }
-
-    static func fadeOutAnimation(reducesMotion: Bool) -> Animation? {
-        MotionTokens.animation(
-            duration: fadeOutDuration,
-            curve: .out,
             reducesMotion: reducesMotion
         )
     }

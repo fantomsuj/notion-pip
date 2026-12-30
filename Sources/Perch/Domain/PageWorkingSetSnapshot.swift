@@ -1,11 +1,7 @@
 import Foundation
 
 enum PageRepositoryError: Error, Equatable, Sendable {
-    case pinLimitReached(maximum: Int)
     case invalidRestoration
-    case blankRole
-    case duplicateRole
-    case roleRequiresPinnedPage
     case invalidStoredValue(String)
 }
 
@@ -45,7 +41,6 @@ struct DurablePageRestoration: Equatable, Sendable {
 
 struct PageWorkingSetSnapshot: Equatable, Sendable {
     let activePage: StoredPageSnapshot?
-    let pinnedPages: [StoredPageSnapshot]
     let recentPages: [StoredPageSnapshot]
     let restorations: [DurablePageRestoration]
 

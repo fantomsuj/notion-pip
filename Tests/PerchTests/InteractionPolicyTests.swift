@@ -20,30 +20,6 @@ final class InteractionPolicyTests: XCTestCase {
         )
     }
 
-    func testIconCrossfadeEntersFromASmallBlurredTransparentState() {
-        let hidden = InteractionPolicy.iconCrossfadeFrame(
-            isVisible: false,
-            reducesMotion: false
-        )
-        let visible = InteractionPolicy.iconCrossfadeFrame(
-            isVisible: true,
-            reducesMotion: false
-        )
-        let reduced = InteractionPolicy.iconCrossfadeFrame(
-            isVisible: false,
-            reducesMotion: true
-        )
-
-        XCTAssertEqual(hidden.scale, 0.25)
-        XCTAssertEqual(hidden.opacity, 0)
-        XCTAssertEqual(hidden.blurRadius, 4)
-        XCTAssertEqual(visible, InteractionPolicy.iconCrossfadeIdentity)
-        XCTAssertEqual(reduced.scale, 1)
-        XCTAssertEqual(reduced.opacity, 0)
-        XCTAssertEqual(reduced.blurRadius, 0)
-        XCTAssertEqual(InteractionPolicy.iconCrossfadeDuration, 0.2)
-    }
-
     func testHitTargetsStayAtLeastTwentyFourPointsAndPreferDesktopSize() {
         XCTAssertEqual(InteractionPolicy.minimumHitTarget, 24)
         XCTAssertEqual(InteractionPolicy.preferredHitTarget, 40)

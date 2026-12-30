@@ -85,7 +85,6 @@ final class AppRuntime: ObservableObject, ApplicationURLHandling {
 
     init(
         panelCoordinator: (any PiPPanelCoordinating)? = nil,
-        pasteboard: any PasteboardReading = SystemPasteboardReader(),
         shortcutRegistrar: any GlobalShortcutRegistering = CarbonGlobalShortcutRegistrar(),
         shortcutStore: GlobalShortcutStore = GlobalShortcutStore(),
         menuBarIconPreferenceStore: MenuBarIconPreferenceStore = MenuBarIconPreferenceStore(),
@@ -110,14 +109,11 @@ final class AppRuntime: ObservableObject, ApplicationURLHandling {
     ) {
         let inputState = PageURLInputState()
         let customInputState = PageURLInputState()
-        let inputRequestRelay = PageURLInputRequestRelay()
 
         pageURLInputState = inputState
         customPinnedURLInputState = customInputState
         pinCoordinator = PinCoordinator(
-            panelCoordinator: panelCoordinator ?? PiPPanelCoordinator(),
-            pasteboard: pasteboard,
-            requestPageURLFocus: inputRequestRelay.request
+            panelCoordinator: panelCoordinator ?? PiPPanelCoordinator()
         )
         self.shortcutRegistrar = shortcutRegistrar
         self.shortcutStore = shortcutStore
@@ -166,9 +162,6 @@ final class AppRuntime: ObservableObject, ApplicationURLHandling {
             if pipPresentationState == .stashed, !isRestoringReturnTargetOnStash {
                 peekFocusRestorer.clearReturnTarget()
             }
-        }
-        inputRequestRelay.handler = { [weak self] in
-            self?.presentCurrentPageSetup()
         }
     }
 
@@ -342,13 +335,4 @@ private struct MenuBarIconState {
     let saved: Bool
     let effective: Bool
     let forced: Bool
-}
-
-@MainActor
-private final class PageURLInputRequestRelay {
-    var handler: (@MainActor () -> Void)?
-
-    func request() {
-        handler?()
-    }
 }

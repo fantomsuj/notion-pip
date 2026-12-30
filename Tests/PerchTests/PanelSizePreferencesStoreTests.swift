@@ -13,13 +13,15 @@ final class PanelSizePreferencesStoreTests: XCTestCase {
     func testPreferencesRoundTripWithVersionDefaultCustomAndWorkingSize() throws {
         let defaults = try makeDefaults()
         let store = PanelSizePreferencesStore(defaults: defaults)
-        var preferences = PanelSizePreferences.default
-        let custom = try preferences.addCustomPreset(
+        let custom = try CustomPanelSizePreset(
             id: UUID(uuidString: "55D9B0D5-FA64-425A-9435-CCCF7CCEF621")!,
             name: "Research",
             contentSize: PanelContentSize(width: 740, height: 920)
         )
-        try preferences.setDefaultPreset(id: .custom(custom.id))
+        var preferences = try PanelSizePreferences(
+            defaultPresetID: .custom(custom.id),
+            customPresets: [custom]
+        )
         preferences.setLastExplicitWorkingContentSize(
             try PanelContentSize(width: 611.5, height: 777.5)
         )
