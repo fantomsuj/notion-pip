@@ -12,7 +12,7 @@ I am happily biased toward writing. Writing is how I build scaffolding for my id
 
 Pin the Notion page you are living in and keep it close without turning it into another full window. Perch can stay visible across Spaces, tuck itself neatly onto a screen edge, and return to the same live page when you need it again.
 
-- Create a fresh page in the native Notion app from the `+` button.
+- Create a fresh Notion page inside Perch from the `+` button.
 - Stash the panel with its close control or by dragging at least 40% of it beyond
   a left or right screen edge and releasing. Restore it from its slim tab, the
   optional menu-bar icon, or `Command-Shift-P`; when the panel itself is zoomed or
@@ -25,10 +25,8 @@ Pin the Notion page you are living in and keep it close without turning it into 
 - Reload the currently displayed Notion page with `Command-R`, including the sign-in page if your session has expired.
 - Check for signed updates from either Perch menu. Automatic Sparkle checks use
   the same notarized DMG published on the website.
-- Hover at the panel’s top edge and open the page switcher to resume one of seven
-  pinned favorites or seven recent pages. Give pins optional device-local roles
-  such as “Today” or “Project Brief”; the switcher keeps the Notion title visible
-  and searches both role and title without creating another live web view.
+- Hover at the panel’s top edge and use the search button to open Notion's own
+  search (`Command-K`) and jump to any page.
 - Optionally enable **Custom Pins (Beta)** in Settings to keep an HTTPS site such
   as Canvas in the same panel. The last Notion page stays saved, and the panel
   chrome includes **Show Notion page** so you can return in one click.
@@ -53,10 +51,11 @@ The app intentionally runs as an accessory rather than appearing in the Dock. It
 
 One of my favorite things about this project is its combination of native macOS behavior and the full Notion experience. Perch is written in Swift 6.2 for macOS 14+ and uses WebKit’s `WKWebView` to host the live Notion app in a native floating panel. That means the panel gets to feel at home on the Mac while the page remains the actual Notion editor, with its familiar session and navigation.
 
-Around that WebKit core are the small native details that make a difference: optional menu-bar access, an always-available panel or edge handle, keyboard control, safe Notion URL handoff, persistence for your pinned page, and a native Notion new-page handoff.
+Around that WebKit core are the small native details that make a difference: optional menu-bar access, an always-available panel or edge handle, keyboard control, safe Notion URL handoff, and a saved page that is still there after a relaunch.
 
-The page switcher keeps one live `WKWebView`, not one view per page. During the
-current app session, switching pages preserves WebKit interaction state such as
+Perch keeps up to three live `WKWebView`s: the page you are on and the pages you
+visited most recently, so going back to one of them is fast. A minute after you
+stash the panel, the ones you are not on are released. During the current app session, switching pages preserves WebKit interaction state such as
 navigation history when WebKit can restore it. Across launches—or after memory
 pressure discards that opaque state—the app restores the last validated Notion
 URL and makes a best-effort, two-second attempt to restore scroll position. If

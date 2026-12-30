@@ -254,7 +254,6 @@ final class RuntimePinnedPagePersistenceTests: XCTestCase {
         let repository = RuntimePinnedPageRepository()
         let runtime = AppRuntime(
             panelCoordinator: RuntimePanelCoordinator(),
-            pasteboard: RuntimePasteboard(value: nil),
             shortcutRegistrar: RuntimeShortcutRegistrar(),
             pageRepository: repository
         )
@@ -471,7 +470,7 @@ final class RuntimePinnedPagePersistenceTests: XCTestCase {
             )
         )
 
-        runtime.activate(page: page, source: .pagePicker)
+        runtime.activate(page: page, source: .typedURL)
         try await repository.waitUntilSaveCount(1)
         let savedPages = await repository.savedPages()
 
@@ -489,7 +488,7 @@ final class RuntimePinnedPagePersistenceTests: XCTestCase {
         let second = try makePage(id: secondPageID, title: "Second")
 
         runtime.activate(page: first, source: .typedURL)
-        runtime.activate(page: second, source: .pagePicker)
+        runtime.activate(page: second, source: .typedURL)
         try await repository.waitUntilSaveCount(1)
         let firstSaveIDs = await repository.savedPageIDs()
 
@@ -521,7 +520,7 @@ final class RuntimePinnedPagePersistenceTests: XCTestCase {
         XCTAssertTrue(panel.isVisible)
         XCTAssertEqual(panel.currentPage, first)
 
-        runtime.activate(page: second, source: .pagePicker)
+        runtime.activate(page: second, source: .typedURL)
         try await repository.waitUntilSaveCount(2)
         let savedPageIDs = await repository.savedPageIDs()
         await waitUntilRuntimeCondition {

@@ -449,14 +449,11 @@ private final class AppComposition {
         guard let webSession else { return }
         let policy = PageWorkingSetPolicy.standard
         let retainedIDs = policy.retainedRestorationIDs(
-            pinnedPages: snapshot.pinnedPages,
+            activePage: snapshot.activePage,
             recentPages: snapshot.recentPages
         )
         webSession.evictInteractionSnapshots(retaining: retainedIDs)
-        let hotPoolIDs = policy.hotWebViewPoolIDs(
-            pinnedPages: snapshot.pinnedPages,
-            recentPages: snapshot.recentPages
-        )
+        let hotPoolIDs = policy.hotWebViewPoolIDs(recentPages: snapshot.recentPages)
         webSession.updateHotPoolPageIDs(hotPoolIDs)
     }
 }

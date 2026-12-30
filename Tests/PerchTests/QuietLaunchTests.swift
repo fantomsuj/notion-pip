@@ -77,14 +77,14 @@ final class RuntimeQuietLaunchTests: XCTestCase {
         let runtime = makeRuntime(panel: panel, panelStashStateStore: stashState)
         let page = try makePage(id: firstPageID, title: "Roadmap")
 
-        runtime.pin(page: page)
+        runtime.activate(page: page, source: .typedURL)
         XCTAssertFalse(stashState.load())
 
-        runtime.handleMenuBarActivation()
+        runtime.performStatusMenuContextCommand(.stash)
         XCTAssertEqual(runtime.pipPresentationState, .stashed)
         XCTAssertTrue(stashState.load())
 
-        runtime.handleMenuBarActivation()
+        runtime.performStatusMenuContextCommand(.show)
         XCTAssertEqual(runtime.pipPresentationState, .visible)
         XCTAssertFalse(stashState.load())
     }

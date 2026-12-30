@@ -36,11 +36,9 @@ final class PiPMotionPolicyTests: XCTestCase {
         )
         XCTAssertNil(PiPChromeRevealMotion.animation(isAppearing: true, reducesMotion: true))
         XCTAssertNil(StatusBannerMotion.animation(isAppearing: true, reducesMotion: true))
-        XCTAssertNil(PageSwitcherDropdownMotion.animation(isAppearing: true, reducesMotion: true))
         XCTAssertNil(IconSwapMotion.animation(reducesMotion: true))
         XCTAssertNil(CornerSelectionMotion.animation(reducesMotion: true))
         XCTAssertNil(ToolbarHoverMotion.animation(isHovering: true, reducesMotion: true))
-        XCTAssertNil(TextsRevealMotion.appearAnimation(line: 1, reducesMotion: true))
     }
 
     func testChromeRevealUsesCompactPanelTravelAndAsymmetricTiming() {
@@ -62,21 +60,6 @@ final class PiPMotionPolicyTests: XCTestCase {
         XCTAssertGreaterThan(
             StatusBannerMotion.appearDuration,
             StatusBannerMotion.dismissDuration
-        )
-    }
-
-    func testDropdownScaleGrowsFromRestAndClosesToTiny() {
-        XCTAssertEqual(
-            PageSwitcherDropdownMotion.scale(isOpen: false, isClosing: false),
-            MotionTokens.Scale.medium
-        )
-        XCTAssertEqual(
-            PageSwitcherDropdownMotion.scale(isOpen: true, isClosing: false),
-            1
-        )
-        XCTAssertEqual(
-            PageSwitcherDropdownMotion.scale(isOpen: false, isClosing: true),
-            MotionTokens.Scale.tiny
         )
     }
 
@@ -196,12 +179,6 @@ final class PiPMotionPolicyTests: XCTestCase {
             ErrorShakeMotion.offset(at: ErrorShakeMotion.segmentA, reducesMotion: true),
             0
         )
-    }
-
-    func testTextsRevealStaggersLaterLines() {
-        XCTAssertEqual(TextsRevealMotion.appearDelay(forLine: 0), 0)
-        XCTAssertEqual(TextsRevealMotion.appearDelay(forLine: 1), MotionTokens.Duration.stagger)
-        XCTAssertEqual(TextsRevealMotion.appearDelay(forLine: 2), MotionTokens.Duration.stagger * 2)
     }
 
     func testHoverReturnUsesBounceWhilePressUsesEaseOut() {

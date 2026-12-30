@@ -90,7 +90,6 @@ struct NotionEditorSelectionSnapshot: Equatable {
 enum NotionEditorSelectionEvaluation: Equatable {
     case capture
     case restore(NotionEditorSelectionSnapshot)
-    case insert(String, at: NotionEditorSelectionSnapshot)
     /// Paste Markdown so Notion converts structure (headings, lists, fences).
     case pasteMarkdown(String, at: NotionEditorSelectionSnapshot)
 
@@ -100,8 +99,6 @@ enum NotionEditorSelectionEvaluation: Equatable {
             Self.captureScript
         case let .restore(snapshot):
             Self.restoreScript(for: snapshot)
-        case let .insert(text, snapshot):
-            Self.insertScript(text: text, snapshot: snapshot)
         case let .pasteMarkdown(markdown, snapshot):
             Self.pasteMarkdownScript(markdown: markdown, snapshot: snapshot)
         }
@@ -234,29 +231,13 @@ enum NotionEditorSelectionEvaluation: Equatable {
             """#
     }
 
-    private static func insertScript(
-        text: String,
-        snapshot: NotionEditorSelectionSnapshot
-    ) -> String {
-        mutationScript(mode: "insert", text: text, snapshot: snapshot)
-    }
-
     private static func pasteMarkdownScript(
         markdown: String,
         snapshot: NotionEditorSelectionSnapshot
     ) -> String {
-        mutationScript(mode: "pasteMarkdown", text: markdown, snapshot: snapshot)
-    }
-
-    private static func mutationScript(
-        mode: String,
-        text: String,
-        snapshot: NotionEditorSelectionSnapshot
-    ) -> String {
         let payload: [String: Any] = [
             "snapshot": snapshot.javaScriptValue,
-            "text": text,
-            "mode": mode,
+            "text": markdown,
         ]
         guard JSONSerialization.isValidJSONObject(payload),
               let data = try? JSONSerialization.data(withJSONObject: payload),
@@ -290,7 +271,7 @@ enum NotionEditorSelectionEvaluation: Equatable {
                 // beforeinput and input events that Notion's editor handles.
                 // Fall back to a direct DOM insert only when the command did
                 // nothing, so the text is never inserted twice.
-                const insertPlainText = (fallbackInputType) => {
+                const insertPlainText = () => {
                   const before = editable.textContent;
                   let handled = false;
                   // An editor that cancels beforeinput has taken the text
@@ -317,23 +298,19 @@ enum NotionEditorSelectionEvaluation: Equatable {
                   selection.removeAllRanges();
                   selection.addRange(range);
                   editable.dispatchEvent(new InputEvent('input', {
-                    bubbles: true, inputType: fallbackInputType, data: payload.text,
+                    bubbles: true, inputType: 'insertFromPaste', data: payload.text,
                   }));
                 };
-                if (payload.mode === 'pasteMarkdown') {
-                  const data = new DataTransfer();
-                  data.setData('text/plain', payload.text);
-                  data.setData('text/markdown', payload.text);
-                  const pasteEvent = new ClipboardEvent('paste', {
-                    bubbles: true,
-                    cancelable: true,
-                    clipboardData: data,
-                  });
-                  const pasteHandled = !editable.dispatchEvent(pasteEvent) || pasteEvent.defaultPrevented;
-                  if (!pasteHandled) insertPlainText('insertFromPaste');
-                } else {
-                  insertPlainText('insertText');
-                }
+                const data = new DataTransfer();
+                data.setData('text/plain', payload.text);
+                data.setData('text/markdown', payload.text);
+                const pasteEvent = new ClipboardEvent('paste', {
+                  bubbles: true,
+                  cancelable: true,
+                  clipboardData: data,
+                });
+                const pasteHandled = !editable.dispatchEvent(pasteEvent) || pasteEvent.defaultPrevented;
+                if (!pasteHandled) insertPlainText();
                 delete editable.__perchSelectionToken;
 
                 const currentSelection = window.getSelection();

@@ -14,7 +14,6 @@ final class CurrentPageSetupTests: XCTestCase {
         let shortcut = PresenterTestShortcutRegistrar()
         let runtime = AppRuntime(
             panelCoordinator: panel,
-            pasteboard: PresenterTestPasteboard(value: "not a Notion URL"),
             shortcutRegistrar: shortcut
         )
         runtime.bind(settingsWindowPresenter: settings)
@@ -37,7 +36,6 @@ final class CurrentPageSetupTests: XCTestCase {
         let settings = PageInputSettingsPresenterSpy()
         let runtime = AppRuntime(
             panelCoordinator: FakePanelCoordinator(),
-            pasteboard: PresenterTestPasteboard(value: nil),
             shortcutRegistrar: PresenterTestShortcutRegistrar()
         )
         runtime.bind(settingsWindowPresenter: settings)
@@ -52,11 +50,10 @@ final class CurrentPageSetupTests: XCTestCase {
         let panel = FakePanelCoordinator()
         let runtime = AppRuntime(
             panelCoordinator: panel,
-            pasteboard: PresenterTestPasteboard(value: nil),
             shortcutRegistrar: PresenterTestShortcutRegistrar()
         )
         let activePage = try makePage(id: firstPageID, title: "Current")
-        runtime.pin(page: activePage)
+        runtime.activate(page: activePage, source: .typedURL)
         runtime.pageURLText = "https://www.notion.so/Next-\(secondPageID)"
 
         let opened = runtime.validatePageURL()
@@ -70,7 +67,6 @@ final class CurrentPageSetupTests: XCTestCase {
     func testInvalidEntrySubmissionStaysVisibleWithValidationFeedback() {
         let runtime = AppRuntime(
             panelCoordinator: FakePanelCoordinator(),
-            pasteboard: PresenterTestPasteboard(value: nil),
             shortcutRegistrar: PresenterTestShortcutRegistrar()
         )
         runtime.pageURLText = "https://example.com/not-notion"
@@ -98,14 +94,6 @@ private final class PageInputSettingsPresenterSpy: SettingsWindowPresenting {
 
     func show() {
         showCount += 1
-    }
-}
-
-private struct PresenterTestPasteboard: PasteboardReading {
-    let value: String?
-
-    func readString() -> String? {
-        value
     }
 }
 

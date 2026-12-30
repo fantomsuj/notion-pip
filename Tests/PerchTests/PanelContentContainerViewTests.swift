@@ -58,22 +58,6 @@ final class PanelContentContainerViewTests: XCTestCase {
         XCTAssertEqual(content.frame, CGRect(x: 0, y: 0, width: 300, height: 420))
     }
 
-    func testSwapContentPreservesGeometryAndFreezeState() {
-        let first = NSView(frame: CGRect(x: 0, y: 0, width: 400, height: 500))
-        let second = NSView(frame: .zero)
-        let container = PanelContentContainerView(content: first)
-
-        container.freezeContent(at: CGSize(width: 400, height: 500))
-        container.setFrameSize(CGSize(width: 352, height: 470))
-        container.swapContent(to: second)
-
-        XCTAssertNil(first.superview)
-        XCTAssertIdentical(container.content, second)
-        XCTAssertIdentical(second.superview, container)
-        XCTAssertTrue(container.isContentFrozen)
-        XCTAssertEqual(second.frame, CGRect(x: -24, y: -15, width: 400, height: 500))
-    }
-
     func testPanelWebViewHostViewMountsPoolSwapsVisibilityAndRetiresEvictedViews() {
         let host = PanelWebViewHostView(frame: CGRect(x: 0, y: 0, width: 420, height: 560))
         let first = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())

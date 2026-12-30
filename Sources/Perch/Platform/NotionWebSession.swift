@@ -274,43 +274,16 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         }
     }
 
-    func insertAtSavedEditorCursor(
-        _ text: String,
-        completion: @escaping @MainActor (Bool) -> Void
-    ) {
-        mutateSavedEditorCursor(text: text, mode: .insertText, completion: completion)
-    }
-
     func pasteMarkdownAtSavedEditorCursor(
         _ markdown: String,
         completion: @escaping @MainActor (Bool) -> Void
     ) {
-        mutateSavedEditorCursor(text: markdown, mode: .pasteMarkdown, completion: completion)
-    }
-
-    private enum SavedCursorMutationMode {
-        case insertText
-        case pasteMarkdown
-    }
-
-    private func mutateSavedEditorCursor(
-        text: String,
-        mode: SavedCursorMutationMode,
-        completion: @escaping @MainActor (Bool) -> Void
-    ) {
-        guard !text.isEmpty, let webView, let pageID = activePage?.pageID,
+        guard !markdown.isEmpty, let webView, let pageID = activePage?.pageID,
               loadedPageID == pageID, savedEditorSelection?.pageID == pageID,
               let snapshot = savedEditorSelection?.snapshot,
               Self.isTrustedSelectionContext(webView, pageID: pageID)
         else { completion(false); return }
-        let evaluation: NotionEditorSelectionEvaluation =
-            switch mode {
-            case .insertText:
-                .insert(text, at: snapshot)
-            case .pasteMarkdown:
-                .pasteMarkdown(text, at: snapshot)
-            }
-        selectionEvaluator(webView, evaluation) { [weak self] result in
+        selectionEvaluator(webView, .pasteMarkdown(markdown, at: snapshot)) { [weak self] result in
             guard let self,
                   case let .success(value) = result,
                   let nextSnapshot = NotionEditorSelectionSnapshot(javaScriptValue: value),
@@ -364,7 +337,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
         activeSlot?.bridgeGeneration ?? 0
     }
 
-    /// Updates the set of pinned / daily-driver page IDs eligible to stay warm in
+    /// Updates the set of recently visited page IDs eligible to stay warm in
     /// the bounded LRU `WKWebView` pool.
     func updateHotPoolPageIDs(_ pageIDs: Set<String>) {
         hotPoolEligiblePageIDs = Set(pageIDs.map { workingSetPolicy.canonicalID($0) })
@@ -747,7 +720,7 @@ final class NotionWebSession: NSObject, NotionPageLoading, ObservableObject,
     static let spaNavigationTimeout: TimeInterval = 0.35
 
     /// Default bounded number of live `WKWebView` instances kept warm in the
-    /// hot LRU pool for top pinned pages.
+    /// hot LRU pool for recently visited pages.
     static let defaultHotWebViewPoolCapacity = PageWorkingSetPolicy.defaultHotWebViewPoolLimit
 
     static func performSPANavigation(

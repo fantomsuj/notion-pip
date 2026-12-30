@@ -95,7 +95,7 @@ final class NotionEditorSelectionTests: XCTestCase {
         XCTAssertEqual(restored, false)
     }
 
-    func testInsertReplacesStoredSelectionAndMovesCursorAfterPrefill() async throws {
+    func testMarkdownPasteReplacesStoredSelectionAndMovesCursorAfterPrefill() async throws {
         let webView = try await makeLoadedWebView()
         _ = try await webView.callAsyncJavaScript(
             """
@@ -109,7 +109,7 @@ final class NotionEditorSelectionTests: XCTestCase {
         let snapshot = try XCTUnwrap(NotionEditorSelectionSnapshot(javaScriptValue: value))
 
         let insertionResult = try await webView.evaluateJavaScript(
-            NotionEditorSelectionEvaluation.insert("CAPTURE", at: snapshot).script
+            NotionEditorSelectionEvaluation.pasteMarkdown("CAPTURE", at: snapshot).script
         )
         let result = try await webView.callAsyncJavaScript(
             "return document.getElementById('editor').textContent",
@@ -120,7 +120,7 @@ final class NotionEditorSelectionTests: XCTestCase {
         XCTAssertEqual(result, "abcCAPTUREhij")
     }
 
-    func testInsertReturnsAdvancingSnapshotThatAcceptsNextInsertion() async throws {
+    func testMarkdownPasteReturnsAdvancingSnapshotThatAcceptsNextInsertion() async throws {
         let webView = try await makeLoadedWebView()
         _ = try await webView.callAsyncJavaScript(
             """
@@ -138,13 +138,13 @@ final class NotionEditorSelectionTests: XCTestCase {
         )
 
         let firstInsertion = try await webView.evaluateJavaScript(
-            NotionEditorSelectionEvaluation.insert("alpha", at: firstSnapshot).script
+            NotionEditorSelectionEvaluation.pasteMarkdown("alpha", at: firstSnapshot).script
         )
         let secondSnapshot = try XCTUnwrap(
             NotionEditorSelectionSnapshot(javaScriptValue: firstInsertion)
         )
         let secondInsertion = try await webView.evaluateJavaScript(
-            NotionEditorSelectionEvaluation.insert("beta", at: secondSnapshot).script
+            NotionEditorSelectionEvaluation.pasteMarkdown("beta", at: secondSnapshot).script
         )
         let finalSnapshot = NotionEditorSelectionSnapshot(
             javaScriptValue: secondInsertion
@@ -158,7 +158,7 @@ final class NotionEditorSelectionTests: XCTestCase {
         XCTAssertEqual(result, "abcalphabetadefghij")
     }
 
-    func testInsertUsesTheBrowserEditingCommand() async throws {
+    func testMarkdownPasteUsesTheBrowserEditingCommand() async throws {
         let webView = try await makeLoadedWebView()
         let snapshot = try await captureSelection(in: webView, start: 3, end: 3)
         _ = try await webView.callAsyncJavaScript(
@@ -174,7 +174,7 @@ final class NotionEditorSelectionTests: XCTestCase {
         )
 
         let insertion = try await webView.evaluateJavaScript(
-            NotionEditorSelectionEvaluation.insert("XYZ", at: snapshot).script
+            NotionEditorSelectionEvaluation.pasteMarkdown("XYZ", at: snapshot).script
         )
         let commands = try await webView.callAsyncJavaScript(
             "return window.__perchTestExecCommands",
@@ -187,7 +187,7 @@ final class NotionEditorSelectionTests: XCTestCase {
         XCTAssertEqual(text, "abcXYZdefghij")
     }
 
-    func testInsertFallsBackToDirectInsertWhenEditingCommandDoesNothing() async throws {
+    func testMarkdownPasteFallsBackToDirectInsertWhenEditingCommandDoesNothing() async throws {
         let webView = try await makeLoadedWebView()
         let snapshot = try await captureSelection(in: webView, start: 3, end: 3)
         _ = try await webView.callAsyncJavaScript(
@@ -196,14 +196,14 @@ final class NotionEditorSelectionTests: XCTestCase {
         )
 
         _ = try await webView.evaluateJavaScript(
-            NotionEditorSelectionEvaluation.insert("XYZ", at: snapshot).script
+            NotionEditorSelectionEvaluation.pasteMarkdown("XYZ", at: snapshot).script
         )
 
         let text = try await editorText(in: webView)
         XCTAssertEqual(text, "abcXYZdefghij")
     }
 
-    func testInsertDoesNotDuplicateTextWhenEditorCancelsBeforeInput() async throws {
+    func testMarkdownPasteDoesNotDuplicateTextWhenEditorCancelsBeforeInput() async throws {
         let webView = try await makeLoadedWebView()
         let snapshot = try await captureSelection(in: webView, start: 3, end: 3)
         _ = try await webView.callAsyncJavaScript(
@@ -221,7 +221,7 @@ final class NotionEditorSelectionTests: XCTestCase {
         )
 
         _ = try await webView.evaluateJavaScript(
-            NotionEditorSelectionEvaluation.insert("XYZ", at: snapshot).script
+            NotionEditorSelectionEvaluation.pasteMarkdown("XYZ", at: snapshot).script
         )
 
         let text = try await editorText(in: webView)
